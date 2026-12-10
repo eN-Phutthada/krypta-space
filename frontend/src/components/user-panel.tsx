@@ -61,7 +61,7 @@ export function UserPanel() {
             }}
           >
             <span className="font-mono-code rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-white/95 backdrop-blur-xs">
-              CipherCord
+              Krypta
             </span>
           </div>
 

@@ -45,7 +45,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-dc-brand text-white shadow-sm">
               <MessageSquare className="h-4 w-4" strokeWidth={2.2} />
             </span>
-            <span>CipherCord</span>
+            <span>Krypta</span>
           </Link>
 
           <div className="flex items-center gap-2">
@@ -95,7 +95,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-dc-brand text-white">
             <MessageSquare className="h-3.5 w-3.5" strokeWidth={2.2} />
           </span>
-          <span className="hidden xs:inline">CipherCord</span>
+          <span className="hidden xs:inline">Krypta</span>
         </Link>
 
         <nav aria-label="เมนูหลัก" className="flex items-center gap-1">
@@ -242,7 +242,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <aside className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:border-r md:border-dc-border md:bg-dc-sidebar">
           <div className="flex h-12 shrink-0 items-center border-b border-dc-border px-4">
             <p className="truncate text-sm font-bold tracking-tight text-dc-primary">
-              CipherCord
+              Krypta
             </p>
           </div>
 

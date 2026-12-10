@@ -1,5 +1,5 @@
 {
-  "name": "backend-test",
+  "name": "krypta-backend",
   "version": "1.0.0",
   "description": "Node.js ESM Express REST API with Sequelize, PostgreSQL (native uuidv7, pgcrypto), SHA-256, and Argon2",
   "type": "module",

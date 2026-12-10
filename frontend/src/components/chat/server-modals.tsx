@@ -117,7 +117,7 @@ export function CreateServerModal({
               maxLength={100}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="เช่น CipherCord Dev"
+              placeholder="เช่น Krypta Dev"
               className="w-full rounded-[3px] border border-dc-border bg-dc-input-deep px-3 py-2 text-sm text-dc-primary placeholder:text-dc-faint focus:border-dc-brand focus:outline-none"
               autoFocus
             />

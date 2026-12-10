@@ -77,7 +77,7 @@ export function UserAvatar({
           className="h-full w-full rounded-full object-cover"
         />
       ) : (
-        /* CipherCord original default profile mascot (encrypted shield-bot) */
+        /* Krypta original default profile mascot (encrypted shield-bot) */
       <svg
         viewBox="0 0 24 24"
         fill="none"

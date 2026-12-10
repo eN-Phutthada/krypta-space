@@ -26,7 +26,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'CipherCord',
+  title: 'Krypta',
   description: 'ระบบจัดการผู้ใช้ สถานะฐานข้อมูล และห้องสนทนาแบบเรียลไทม์',
 };
 
