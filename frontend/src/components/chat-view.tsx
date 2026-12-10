@@ -16,6 +16,7 @@ import {
 import {
   API_BASE_URL,
   addRoomMembers,
+  banServerMember,
   createCategory,
   createChannel,
   createRoom,
@@ -40,6 +41,7 @@ import {
   markRoomAsRead,
   removeRoomMember,
   sendChatMessage,
+  timeoutServerMember,
   toggleMessageReaction,
   updateCategory,
   updateChannel,
@@ -1755,6 +1757,8 @@ export function ChatView() {
         isServerOwner={Boolean(isServerRoom && activeServerDetail?.my_role === 'OWNER')}
         canManageRoles={Boolean(isServerRoom && hasServerPerm('MANAGE_ROLES'))}
         canKickMember={Boolean(isServerRoom && hasServerPerm('KICK_MEMBERS'))}
+        canBanMember={Boolean(isServerRoom && hasServerPerm('BAN_MEMBERS'))}
+        canModerateMember={Boolean(isServerRoom && hasServerPerm('MODERATE_MEMBERS'))}
         onClose={() => setContextMenu(null)}
         onViewProfile={(uid) => setProfileUserId(uid)}
         onStartDm={async (targetUserId) => {
@@ -1783,6 +1787,20 @@ export function ChatView() {
           if (!selectedServerId || !token) return;
           await kickServerMember(token, selectedServerId, userId);
           queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+          if (selectedRoomId) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.roomDetail(selectedRoomId) });
+          }
+        }}
+        onTimeoutMember={async (userId, durationMinutes) => {
+          if (!selectedServerId || !token) return;
+          await timeoutServerMember(token, selectedServerId, userId, durationMinutes);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onBanMember={async (userId) => {
+          if (!selectedServerId || !token) return;
+          await banServerMember(token, selectedServerId, userId);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverBans(selectedServerId) });
           if (selectedRoomId) {
             queryClient.invalidateQueries({ queryKey: queryKeys.roomDetail(selectedRoomId) });
           }

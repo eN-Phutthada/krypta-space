@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Check,
   ChevronRight,
+  Clock,
   MessageSquare,
   Shield,
   User as UserIcon,
@@ -28,12 +30,16 @@ interface MemberContextMenuProps {
   isServerOwner: boolean;
   canManageRoles: boolean;
   canKickMember: boolean;
+  canBanMember?: boolean;
+  canModerateMember?: boolean;
   onClose: () => void;
   onViewProfile: (userId: string) => void;
   onStartDm?: (userId: string) => Promise<void> | void;
   onUpdateMemberRoles?: (userId: string, roleIds: string[]) => Promise<void>;
   onUpdateMemberRole?: (userId: string, role: Exclude<ServerRole, 'OWNER'>) => Promise<void>;
+  onTimeoutMember?: (userId: string, durationMinutes: number) => Promise<void>;
   onKickMember?: (userId: string) => Promise<void>;
+  onBanMember?: (userId: string) => Promise<void>;
 }
 
 export function MemberContextMenu({
@@ -45,24 +51,52 @@ export function MemberContextMenu({
   isServerOwner,
   canManageRoles,
   canKickMember,
+  canBanMember = false,
+  canModerateMember = false,
   onClose,
   onViewProfile,
   onStartDm,
   onUpdateMemberRoles,
   onUpdateMemberRole,
+  onTimeoutMember,
   onKickMember,
+  onBanMember,
 }: MemberContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [rolesOpen, setRolesOpen] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [openSubmenu, setOpenSubmenu] = useState<'roles' | 'timeout' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [pendingKick, setPendingKick] = useState<{ userId: string; label: string } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    type: 'kick' | 'ban';
+    userId: string;
+    label: string;
+  } | null>(null);
 
   useEffect(() => {
-    setRolesOpen(false);
+    setOpenSubmenu(null);
     setBusy(false);
     setError(null);
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
   }, [menu?.userId, menu?.x, menu?.y]);
+
+  const scheduleCloseSubmenu = () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
+      setOpenSubmenu(null);
+    }, 120);
+  };
+
+  const openSubmenuNow = (target: 'roles' | 'timeout') => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setOpenSubmenu(target);
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -87,23 +121,35 @@ export function MemberContextMenu({
     [serverRoles]
   );
 
-  if (!menu && !pendingKick) return null;
+  if (!menu && !pendingAction) return null;
 
   const confirmModalEl = (
     <ConfirmModal
-      open={Boolean(pendingKick)}
-      title={`เตะ ${pendingKick?.label ?? ''} ออกจากเซิร์ฟเวอร์?`}
-      description="สมาชิกคนนี้จะถูกนำออกจากทุกช่องในเซิร์ฟเวอร์ทันที แต่ยังสามารถกลับเข้ามาใหม่ได้หากมี Invite Link"
-      confirmLabel="เตะสมาชิก"
+      open={Boolean(pendingAction)}
+      title={
+        pendingAction?.type === 'ban'
+          ? `แบน ${pendingAction.label} ถาวร?`
+          : `เตะ ${pendingAction?.label ?? ''} ออกจากเซิร์ฟเวอร์?`
+      }
+      description={
+        pendingAction?.type === 'ban'
+          ? 'สมาชิกคนนี้จะถูกเตะออกและไม่สามารถใช้ Invite Link กลับเข้าเซิร์ฟเวอร์ได้อีกจนกว่าจะปลดแบน'
+          : 'สมาชิกคนนี้จะถูกนำออกจากทุกช่องในเซิร์ฟเวอร์ทันที แต่ยังสามารถกลับเข้ามาใหม่ได้หากมี Invite Link'
+      }
+      confirmLabel={pendingAction?.type === 'ban' ? 'แบนสมาชิก' : 'เตะสมาชิก'}
       tone="danger"
       isPending={busy}
-      onCancel={() => setPendingKick(null)}
+      onCancel={() => setPendingAction(null)}
       onConfirm={() => {
-        if (!pendingKick) return;
-        const targetId = pendingKick.userId;
+        if (!pendingAction) return;
+        const { type, userId: targetId } = pendingAction;
         runAction(async () => {
-          await onKickMember!(targetId);
-          setPendingKick(null);
+          if (type === 'ban' && onBanMember) {
+            await onBanMember(targetId);
+          } else if (type === 'kick' && onKickMember) {
+            await onKickMember(targetId);
+          }
+          setPendingAction(null);
         });
       }}
     />
@@ -125,6 +171,25 @@ export function MemberContextMenu({
       (isServerOwner || serverMember.role === 'MEMBER') &&
       onKickMember
   );
+  const canBan = Boolean(
+    serverMember &&
+      !isSelf &&
+      canBanMember &&
+      serverMember.role !== 'OWNER' &&
+      (isServerOwner || serverMember.role === 'MEMBER') &&
+      onBanMember
+  );
+  const canTimeout = Boolean(
+    serverMember &&
+      !isSelf &&
+      canModerateMember &&
+      serverMember.role !== 'OWNER' &&
+      (isServerOwner || serverMember.role === 'MEMBER') &&
+      onTimeoutMember
+  );
+  const isTimedOut = Boolean(
+    serverMember?.timeout_until && new Date(serverMember.timeout_until) > new Date()
+  );
 
   // Clamp coordinates so menu stays within viewport
   const menuWidth = 220;
@@ -137,6 +202,8 @@ export function MemberContextMenu({
     typeof window !== 'undefined'
       ? Math.min(menu.y, Math.max(8, window.innerHeight - approxHeight - 8))
       : menu.y;
+  const openSubmenuLeft =
+    typeof window !== 'undefined' && left + menuWidth + 196 > window.innerWidth;
 
   const runAction = async (fn: () => Promise<void>) => {
     setError(null);
@@ -173,6 +240,7 @@ export function MemberContextMenu({
       <button
         type="button"
         role="menuitem"
+        onMouseEnter={() => setOpenSubmenu(null)}
         onClick={() => {
           onViewProfile(menu.userId);
           onClose();
@@ -188,6 +256,7 @@ export function MemberContextMenu({
           type="button"
           role="menuitem"
           disabled={busy}
+          onMouseEnter={() => setOpenSubmenu(null)}
           onClick={() =>
             runAction(async () => {
               await onStartDm(menu.userId);
@@ -202,24 +271,39 @@ export function MemberContextMenu({
       ) : null}
 
       {canEditRoles ? (
-        <div>
+        <div
+          className="relative"
+          onMouseEnter={() => openSubmenuNow('roles')}
+          onMouseLeave={scheduleCloseSubmenu}
+        >
           <button
             type="button"
             role="menuitem"
-            onClick={() => setRolesOpen((prev) => !prev)}
-            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+            aria-expanded={openSubmenu === 'roles'}
+            onClick={() =>
+              setOpenSubmenu((prev) => (prev === 'roles' ? null : 'roles'))
+            }
+            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs font-medium transition-colors ${
+              openSubmenu === 'roles'
+                ? 'bg-dc-brand text-white'
+                : 'text-dc-normal hover:bg-dc-hover hover:text-dc-primary'
+            }`}
           >
             <span className="flex items-center gap-2">
               <Shield className="h-3.5 w-3.5 shrink-0" />
               <span>ยศ (Roles)</span>
             </span>
-            <ChevronRight
-              className={`h-3.5 w-3.5 transition-transform ${rolesOpen ? 'rotate-90' : ''}`}
-            />
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
 
-          {rolesOpen ? (
-            <div className="my-1 space-y-0.5 rounded bg-dc-input-deep p-1">
+          {openSubmenu === 'roles' ? (
+            <div
+              onMouseEnter={() => openSubmenuNow('roles')}
+              onMouseLeave={scheduleCloseSubmenu}
+              className={`absolute top-0 z-50 w-48 space-y-0.5 rounded-md border border-dc-border-strong bg-dc-floating p-1.5 shadow-2xl ${
+                openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1'
+              }`}
+            >
               {customRoles.map((r) => {
                 const assigned = memberRoleIds.includes(r.role_id);
                 return (
@@ -233,16 +317,16 @@ export function MemberContextMenu({
                         : [...memberRoleIds, r.role_id];
                       runAction(() => onUpdateMemberRoles!(menu.userId, nextIds));
                     }}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className="h-2 w-2 shrink-0 rounded-full"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ backgroundColor: r.color || '#99AAB5' }}
                       />
                       <span className="truncate">{r.name}</span>
                     </span>
-                    {assigned ? <Check className="h-3 w-3 shrink-0 text-dc-brand" /> : null}
+                    {assigned ? <Check className="h-3.5 w-3.5 shrink-0 text-dc-brand" /> : null}
                   </button>
                 );
               })}
@@ -251,13 +335,14 @@ export function MemberContextMenu({
         </div>
       ) : null}
 
-      {canPromoteAdmin || canKick ? (
+      {canPromoteAdmin || canTimeout || canKick || canBan ? (
         <div className="my-1 border-t border-dc-border pt-1">
           {canPromoteAdmin ? (
             <button
               type="button"
               role="menuitem"
               disabled={busy}
+              onMouseEnter={() => setOpenSubmenu(null)}
               onClick={() =>
                 runAction(async () => {
                   await onUpdateMemberRole!(
@@ -274,19 +359,111 @@ export function MemberContextMenu({
             </button>
           ) : null}
 
+          {canTimeout ? (
+            <div
+              className="relative"
+              onMouseEnter={() => openSubmenuNow('timeout')}
+              onMouseLeave={scheduleCloseSubmenu}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                aria-expanded={openSubmenu === 'timeout'}
+                onClick={() =>
+                  setOpenSubmenu((prev) => (prev === 'timeout' ? null : 'timeout'))
+                }
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs font-medium transition-colors ${
+                  openSubmenu === 'timeout'
+                    ? 'bg-dc-brand text-white'
+                    : 'text-dc-normal hover:bg-dc-hover hover:text-dc-primary'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isTimedOut ? 'จัดการ Timeout' : 'Timeout สมาชิก'}</span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+
+              {openSubmenu === 'timeout' ? (
+                <div
+                  onMouseEnter={() => openSubmenuNow('timeout')}
+                  onMouseLeave={scheduleCloseSubmenu}
+                  className={`absolute top-0 z-50 w-44 space-y-0.5 rounded-md border border-dc-border-strong bg-dc-floating p-1.5 shadow-2xl ${
+                    openSubmenuLeft ? 'right-full mr-1' : 'left-full ml-1'
+                  }`}
+                >
+                  {[
+                    { label: '5 นาที', mins: 5 },
+                    { label: '1 ชั่วโมง', mins: 60 },
+                    { label: '1 วัน', mins: 1440 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.mins}
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(async () => {
+                          await onTimeoutMember!(menu.userId, opt.mins);
+                          onClose();
+                        })
+                      }
+                      className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-1.5 text-left text-xs font-medium text-dc-normal hover:bg-dc-brand hover:text-white disabled:opacity-50"
+                    >
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                  {isTimedOut ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        runAction(async () => {
+                          await onTimeoutMember!(menu.userId, 0);
+                          onClose();
+                        })
+                      }
+                      className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-1.5 text-left text-xs font-semibold text-dc-green hover:bg-dc-green/15 disabled:opacity-50"
+                    >
+                      <span>ปลด Timeout</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {canKick ? (
             <button
               type="button"
               role="menuitem"
               disabled={busy}
+              onMouseEnter={() => setOpenSubmenu(null)}
               onClick={() => {
-                setPendingKick({ userId: menu.userId, label });
+                setPendingAction({ type: 'kick', userId: menu.userId, label });
+                onClose();
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-xs font-medium text-dc-red hover:bg-dc-red hover:text-white disabled:opacity-50"
+            >
+              <UserMinus className="h-3.5 w-3.5 shrink-0" />
+              <span>เตะ {label}</span>
+            </button>
+          ) : null}
+
+          {canBan ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onMouseEnter={() => setOpenSubmenu(null)}
+              onClick={() => {
+                setPendingAction({ type: 'ban', userId: menu.userId, label });
                 onClose();
               }}
               className="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-xs font-semibold text-dc-red hover:bg-dc-red hover:text-white disabled:opacity-50"
             >
-              <UserMinus className="h-3.5 w-3.5 shrink-0" />
-              <span>เตะ {label}</span>
+              <Ban className="h-3.5 w-3.5 shrink-0" />
+              <span>แบน {label}</span>
             </button>
           ) : null}
         </div>
