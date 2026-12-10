@@ -1,34 +1,56 @@
 import { Router } from 'express';
 import {
+  banServerMember,
+  createCategory,
   createChannel,
   createInvite,
+  createRole,
   createServer,
+  deleteCategory,
   deleteChannel,
+  deleteRole,
   deleteServer,
   getInvitePreview,
   getServerDetail,
   joinByInvite,
   kickServerMember,
   leaveServer,
+  listAuditLogs,
   listInvites,
   listMyServers,
+  listServerBans,
   revokeInvite,
+  timeoutServerMember,
+  unbanServerMember,
+  updateCategory,
   updateChannel,
+  updateMemberRoles,
+  updateRole,
   updateServer,
   updateServerMemberRole,
 } from '../controllers/server.controller.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { validate } from '../middlewares/validate.js';
 import {
+  banMemberBodySchema,
+  createCategoryBodySchema,
   createChannelBodySchema,
   createInviteBodySchema,
+  createRoleBodySchema,
   createServerBodySchema,
   inviteCodeParamsSchema,
+  listAuditLogsQuerySchema,
+  serverCategoryParamsSchema,
   serverChannelParamsSchema,
   serverIdParamsSchema,
   serverInviteParamsSchema,
   serverMemberParamsSchema,
+  serverRoleParamsSchema,
+  timeoutMemberBodySchema,
+  updateCategoryBodySchema,
   updateChannelBodySchema,
+  updateMemberRolesBodySchema,
+  updateRoleBodySchema,
   updateServerBodySchema,
   updateServerMemberRoleBodySchema,
 } from '../validators/server.validator.js';
@@ -69,6 +91,23 @@ serverRouter.delete(
   deleteChannel
 );
 
+// Categories inside a Server
+serverRouter.post(
+  '/:serverId/categories',
+  validate({ params: serverIdParamsSchema, body: createCategoryBodySchema }),
+  createCategory
+);
+serverRouter.patch(
+  '/:serverId/categories/:categoryId',
+  validate({ params: serverCategoryParamsSchema, body: updateCategoryBodySchema }),
+  updateCategory
+);
+serverRouter.delete(
+  '/:serverId/categories/:categoryId',
+  validate({ params: serverCategoryParamsSchema }),
+  deleteCategory
+);
+
 // Invites inside a Server
 serverRouter.post(
   '/:serverId/invites',
@@ -93,4 +132,49 @@ serverRouter.patch(
   '/:serverId/members/:userId/role',
   validate({ params: serverMemberParamsSchema, body: updateServerMemberRoleBodySchema }),
   updateServerMemberRole
+);
+serverRouter.put(
+  '/:serverId/members/:userId/roles',
+  validate({ params: serverMemberParamsSchema, body: updateMemberRolesBodySchema }),
+  updateMemberRoles
+);
+
+// Roles & Permissions inside a Server
+serverRouter.post(
+  '/:serverId/roles',
+  validate({ params: serverIdParamsSchema, body: createRoleBodySchema }),
+  createRole
+);
+serverRouter.patch(
+  '/:serverId/roles/:roleId',
+  validate({ params: serverRoleParamsSchema, body: updateRoleBodySchema }),
+  updateRole
+);
+serverRouter.delete(
+  '/:serverId/roles/:roleId',
+  validate({ params: serverRoleParamsSchema }),
+  deleteRole
+);
+
+// Moderation: Bans, Timeout & Audit Logs
+serverRouter.get('/:serverId/bans', validate({ params: serverIdParamsSchema }), listServerBans);
+serverRouter.post(
+  '/:serverId/bans/:userId',
+  validate({ params: serverMemberParamsSchema, body: banMemberBodySchema }),
+  banServerMember
+);
+serverRouter.delete(
+  '/:serverId/bans/:userId',
+  validate({ params: serverMemberParamsSchema }),
+  unbanServerMember
+);
+serverRouter.patch(
+  '/:serverId/members/:userId/timeout',
+  validate({ params: serverMemberParamsSchema, body: timeoutMemberBodySchema }),
+  timeoutServerMember
+);
+serverRouter.get(
+  '/:serverId/audit-logs',
+  validate({ params: serverIdParamsSchema, query: listAuditLogsQuerySchema }),
+  listAuditLogs
 );

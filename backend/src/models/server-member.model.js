@@ -33,6 +33,11 @@ export const ServerMember = sequelize.define(
             defaultValue: DataTypes.NOW
         },
 
+        timeout_until: {
+            type: DataTypes.DATE,
+            allowNull: true
+        },
+
         visible_flags: {
             type: DataTypes.BOOLEAN,
             allowNull: false,

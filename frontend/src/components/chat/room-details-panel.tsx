@@ -15,7 +15,13 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { RoomDetail, RoomMemberInfo, User } from '@/types/api';
+import type {
+  RoomDetail,
+  RoomMemberInfo,
+  ServerMemberInfo,
+  ServerRoleItem,
+  User,
+} from '@/types/api';
 import { formatDateTime, getUserDisplayName } from '@/lib/format';
 import { ErrorBanner, Skeleton, UserAvatar } from '@/components/ui';
 
@@ -39,6 +45,10 @@ interface RoomDetailsPanelProps {
   onAddMembers: (memberIds: string[]) => void;
   onRemoveMember: (userId: string) => void;
   onDeleteRoom: () => void;
+  serverMembers?: ServerMemberInfo[];
+  serverRoles?: ServerRoleItem[];
+  onSelectUser?: (userId: string) => void;
+  onContextMenuUser?: (userId: string, e: React.MouseEvent) => void;
 }
 
 export function RoomDetailsPanel({
@@ -61,6 +71,10 @@ export function RoomDetailsPanel({
   onAddMembers,
   onRemoveMember,
   onDeleteRoom,
+  serverMembers,
+  serverRoles,
+  onSelectUser,
+  onContextMenuUser,
 }: RoomDetailsPanelProps) {
   const [renameInput, setRenameInput] = useState('');
   const [addMemberIds, setAddMemberIds] = useState<string[]>([]);
@@ -124,10 +138,62 @@ export function RoomDetailsPanel({
     return { onlineMembers: online, offlineMembers: offline };
   }, [roomDetail?.members, currentUserId, onlineUserIds]);
 
-  if (!open) return null;
-
   const isOwner = roomDetail?.my_role === 'OWNER';
   const isServerChannel = Boolean(roomDetail?.server_id);
+
+  const serverRoleMap = useMemo(() => {
+    const map = new Map<string, ServerMemberInfo['role']>();
+    for (const sm of serverMembers ?? []) {
+      map.set(sm.user_id, sm.role);
+    }
+    return map;
+  }, [serverMembers]);
+
+  const memberHighestRoleMap = useMemo(() => {
+    const map = new Map<string, ServerRoleItem>();
+    const rolesById = new Map((serverRoles ?? []).map((r) => [r.role_id, r]));
+    for (const sm of serverMembers ?? []) {
+      let best: ServerRoleItem | null = null;
+      for (const rid of sm.role_ids ?? []) {
+        const r = rolesById.get(rid);
+        if (!r || r.is_default) continue;
+        if (!best || r.position > best.position) {
+          best = r;
+        }
+      }
+      if (best) map.set(sm.user_id, best);
+    }
+    return map;
+  }, [serverMembers, serverRoles]);
+
+  const ownerMembers = useMemo(
+    () =>
+      isServerChannel
+        ? onlineMembers.filter((m) => (serverRoleMap.get(m.user_id) ?? m.role) === 'OWNER')
+        : [],
+    [isServerChannel, onlineMembers, serverRoleMap]
+  );
+
+  const adminMembers = useMemo(
+    () =>
+      isServerChannel
+        ? onlineMembers.filter((m) => serverRoleMap.get(m.user_id) === 'ADMIN')
+        : [],
+    [isServerChannel, onlineMembers, serverRoleMap]
+  );
+
+  const regularOnlineMembers = useMemo(
+    () =>
+      isServerChannel
+        ? onlineMembers.filter((m) => {
+            const role = serverRoleMap.get(m.user_id) ?? m.role;
+            return role !== 'OWNER' && role !== 'ADMIN';
+          })
+        : onlineMembers,
+    [isServerChannel, onlineMembers, serverRoleMap]
+  );
+
+  if (!open) return null;
 
   const renderMemberRow = (m: RoomMemberInfo, isOnline: boolean) => {
     const isSelf = m.user_id === currentUserId;
@@ -135,6 +201,8 @@ export function RoomDetailsPanel({
     const canLeave = !isServerChannel && isSelf && !isOwner;
     const confirming = confirmKickUserId === m.user_id;
     const displayName = m.user ? getUserDisplayName(m.user) : 'สมาชิก';
+    const customRole = isServerChannel ? memberHighestRoleMap.get(m.user_id) ?? null : null;
+    const serverRole = isServerChannel ? serverRoleMap.get(m.user_id) ?? m.role : m.role;
 
     return (
       <div
@@ -144,7 +212,16 @@ export function RoomDetailsPanel({
         }`}
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => onSelectUser?.(m.user_id)}
+            onContextMenu={(e) => {
+              if (!onContextMenuUser) return;
+              e.preventDefault();
+              onContextMenuUser(m.user_id, e);
+            }}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+          >
             <UserAvatar
               name={displayName}
               seed={m.user_id}
@@ -156,11 +233,16 @@ export function RoomDetailsPanel({
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-medium text-dc-primary">
+                <span
+                  style={customRole?.color ? { color: customRole.color } : undefined}
+                  className={`truncate text-sm font-medium ${
+                    customRole?.color ? '' : 'text-dc-primary'
+                  }`}
+                >
                   {displayName}
                 </span>
-                {m.role === 'OWNER' ? (
-                  <span title="เจ้าของห้อง (OWNER)" className="inline-flex shrink-0 text-dc-yellow">
+                {serverRole === 'OWNER' ? (
+                  <span title="เจ้าของเซิร์ฟเวอร์ (OWNER)" className="inline-flex shrink-0 text-dc-yellow">
                     <Crown className="h-3.5 w-3.5" strokeWidth={2.2} />
                   </span>
                 ) : null}
@@ -169,10 +251,18 @@ export function RoomDetailsPanel({
                 ) : null}
               </div>
               <p className="truncate text-[11px] text-dc-muted">
-                {m.role === 'OWNER' ? 'เจ้าของห้อง' : 'สมาชิก'}
+                {customRole
+                  ? customRole.name
+                  : serverRole === 'OWNER'
+                    ? isServerChannel
+                      ? 'เจ้าของเซิร์ฟเวอร์'
+                      : 'เจ้าของห้อง'
+                    : serverRole === 'ADMIN'
+                      ? 'แอดมิน'
+                      : 'สมาชิก'}
               </p>
             </div>
-          </div>
+          </button>
 
           {canKick || canLeave ? (
             confirming ? null : (
@@ -224,7 +314,7 @@ export function RoomDetailsPanel({
       {/* Panel header (h-12) */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-dc-border-strong/60 px-4">
         <h2 className="text-xs font-bold uppercase tracking-wider text-dc-muted">
-          สมาชิก &amp; ข้อมูลห้อง
+          {isServerChannel ? 'สมาชิกในห้อง' : 'สมาชิก & ข้อมูลห้อง'}
         </h2>
         <button
           type="button"
@@ -263,15 +353,52 @@ export function RoomDetailsPanel({
               </div>
             ) : null}
 
-            {/* Discord Member List: Online */}
-            <div>
-              <h3 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-dc-muted">
-                ออนไลน์ — {onlineMembers.length}
-              </h3>
-              <div className="space-y-0.5">
-                {onlineMembers.map((m) => renderMemberRow(m, true))}
+            {/* Discord Member List */}
+            {isServerChannel ? (
+              <>
+                {ownerMembers.length > 0 ? (
+                  <div>
+                    <h3 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-dc-muted">
+                      เจ้าของเซิร์ฟเวอร์ — {ownerMembers.length}
+                    </h3>
+                    <div className="space-y-0.5">
+                      {ownerMembers.map((m) => renderMemberRow(m, true))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {adminMembers.length > 0 ? (
+                  <div>
+                    <h3 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-dc-muted">
+                      แอดมิน — {adminMembers.length}
+                    </h3>
+                    <div className="space-y-0.5">
+                      {adminMembers.map((m) => renderMemberRow(m, true))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {regularOnlineMembers.length > 0 ? (
+                  <div>
+                    <h3 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-dc-muted">
+                      สมาชิกออนไลน์ — {regularOnlineMembers.length}
+                    </h3>
+                    <div className="space-y-0.5">
+                      {regularOnlineMembers.map((m) => renderMemberRow(m, true))}
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div>
+                <h3 className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-wider text-dc-muted">
+                  ออนไลน์ — {onlineMembers.length}
+                </h3>
+                <div className="space-y-0.5">
+                  {onlineMembers.map((m) => renderMemberRow(m, true))}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Discord Member List: Offline */}
             {offlineMembers.length > 0 ? (
@@ -285,8 +412,9 @@ export function RoomDetailsPanel({
               </div>
             ) : null}
 
-            {/* Room Settings & Management Accordion */}
-            <div className="border-t border-dc-border pt-3">
+            {/* Room Settings & Management Accordion (DM / Group only) */}
+            {!isServerChannel ? (
+              <div className="border-t border-dc-border pt-3">
               <button
                 type="button"
                 onClick={() => setShowSettings((prev) => !prev)}
@@ -535,6 +663,7 @@ export function RoomDetailsPanel({
                 </div>
               ) : null}
             </div>
+            ) : null}
           </>
         ) : null}
       </div>

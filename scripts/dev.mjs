@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,24 +39,44 @@ function prefixStream(stream, label, color, target) {
   });
 }
 
+function createCleanEnv() {
+  const env = { ...process.env };
+  for (const key of [
+    'npm_config_argv',
+    'npm_config_version_commit_hooks',
+    'npm_config_version_git_message',
+    'npm_config_version_git_tag',
+    'npm_config_version_tag_prefix',
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
+
 function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
 
   for (const child of children) {
-    if (!child.killed) {
+    if (!child.pid || child.killed) continue;
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } else {
       child.kill('SIGTERM');
     }
   }
 
   setTimeout(() => {
     process.exit(exitCode);
-  }, 300).unref();
+  }, 150).unref();
 }
+
+const cleanEnv = createCleanEnv();
 
 for (const svc of services) {
   const child = spawn('npm', ['run', 'dev'], {
     cwd: svc.cwd,
+    env: cleanEnv,
     shell: true,
     stdio: ['inherit', 'pipe', 'pipe'],
   });

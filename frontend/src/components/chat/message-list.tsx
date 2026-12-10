@@ -81,6 +81,8 @@ interface MessageListProps {
   isLoadingOlder: boolean;
   isEditingPending: boolean;
   isDeletingPending: boolean;
+  canManageMessages?: boolean;
+  serverOwnerId?: string | null;
   onLoadOlder: () => void;
   onRetry: () => void;
   onReplyMessage: (message: ChatMessage) => void;
@@ -88,6 +90,8 @@ interface MessageListProps {
   onDeleteMessage: (messageId: string) => Promise<void> | void;
   onToggleReaction: (messageId: string, emoji: string) => Promise<void> | void;
   onResetMutations: () => void;
+  onSelectUser?: (userId: string) => void;
+  onContextMenuUser?: (userId: string, e: React.MouseEvent) => void;
 }
 
 export function MessageList({
@@ -107,6 +111,8 @@ export function MessageList({
   isLoadingOlder,
   isEditingPending,
   isDeletingPending,
+  canManageMessages = false,
+  serverOwnerId = null,
   onLoadOlder,
   onRetry,
   onReplyMessage,
@@ -114,6 +120,8 @@ export function MessageList({
   onDeleteMessage,
   onToggleReaction,
   onResetMutations,
+  onSelectUser,
+  onContextMenuUser,
 }: MessageListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -476,6 +484,12 @@ export function MessageList({
 
               const msg = item.msg;
               const isMine = msg.sender_id === currentUserId;
+              const canDeleteThis =
+                isMine ||
+                (canManageMessages &&
+                  (!serverOwnerId ||
+                    currentUserId === serverOwnerId ||
+                    msg.sender_id !== serverOwnerId));
               const isDeleted = msg.status === 'DELETED' || !msg.visible_flags;
               const isEditing = !isDeleted && editingId === msg.message_id;
               const isConfirmingDelete = !isDeleted && confirmDeleteId === msg.message_id;
@@ -566,37 +580,37 @@ export function MessageList({
                             <Reply className="h-3.5 w-3.5" />
                           </button>
                           {isMine ? (
-                            <>
-                              <button
-                                type="button"
-                                aria-label="แก้ไขข้อความ"
-                                title="แก้ไขข้อความ"
-                                onClick={() => {
-                                  onResetMutations();
-                                  setConfirmDeleteId(null);
-                                  setReactionPickerMessageId(null);
-                                  setEditingId(msg.message_id);
-                                  setEditingText(msg.content ?? '');
-                                }}
-                                className="cursor-pointer p-1.5 text-dc-muted transition-colors hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-dc-brand"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="ลบข้อความ"
-                                title="ลบข้อความ"
-                                onClick={() => {
-                                  onResetMutations();
-                                  setEditingId(null);
-                                  setReactionPickerMessageId(null);
-                                  setConfirmDeleteId(msg.message_id);
-                                }}
-                                className="cursor-pointer p-1.5 text-dc-muted transition-colors hover:bg-dc-red/15 hover:text-dc-red focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-dc-red"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              aria-label="แก้ไขข้อความ"
+                              title="แก้ไขข้อความ"
+                              onClick={() => {
+                                onResetMutations();
+                                setConfirmDeleteId(null);
+                                setReactionPickerMessageId(null);
+                                setEditingId(msg.message_id);
+                                setEditingText(msg.content ?? '');
+                              }}
+                              className="cursor-pointer p-1.5 text-dc-muted transition-colors hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-dc-brand"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                          {canDeleteThis ? (
+                            <button
+                              type="button"
+                              aria-label="ลบข้อความ"
+                              title="ลบข้อความ"
+                              onClick={() => {
+                                onResetMutations();
+                                setEditingId(null);
+                                setReactionPickerMessageId(null);
+                                setConfirmDeleteId(msg.message_id);
+                              }}
+                              className="cursor-pointer p-1.5 text-dc-muted transition-colors hover:bg-dc-red/15 hover:text-dc-red focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-dc-red"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           ) : null}
                         </div>
 
@@ -651,13 +665,35 @@ export function MessageList({
                     {/* Left Column: Avatar (40px) or Compact Hover Timestamp */}
                     <div className="flex w-10 shrink-0 justify-center pt-0.5">
                       {isFirstInGroup ? (
-                        <UserAvatar
-                          name={senderName}
-                          seed={msg.sender_id}
-                          avatarUrl={userAvatarMap?.get(msg.sender_id)?.avatarUrl}
-                          cacheKey={userAvatarMap?.get(msg.sender_id)?.cacheKey}
-                          size="md"
-                        />
+                        onSelectUser ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectUser(msg.sender_id)}
+                            onContextMenu={(e) => {
+                              if (!onContextMenuUser) return;
+                              e.preventDefault();
+                              onContextMenuUser(msg.sender_id, e);
+                            }}
+                            aria-label={`ดูโปรไฟล์ของ ${senderName}`}
+                            className="cursor-pointer rounded-full transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+                          >
+                            <UserAvatar
+                              name={senderName}
+                              seed={msg.sender_id}
+                              avatarUrl={userAvatarMap?.get(msg.sender_id)?.avatarUrl}
+                              cacheKey={userAvatarMap?.get(msg.sender_id)?.cacheKey}
+                              size="md"
+                            />
+                          </button>
+                        ) : (
+                          <UserAvatar
+                            name={senderName}
+                            seed={msg.sender_id}
+                            avatarUrl={userAvatarMap?.get(msg.sender_id)?.avatarUrl}
+                            cacheKey={userAvatarMap?.get(msg.sender_id)?.cacheKey}
+                            size="md"
+                          />
+                        )
                       ) : (
                         <time
                           dateTime={msg.created_date}
@@ -701,13 +737,28 @@ export function MessageList({
 
                       {isFirstInGroup ? (
                         <div className="mb-0.5 flex flex-wrap items-baseline gap-2">
-                          <span
-                            className={`text-[15px] font-semibold leading-snug ${
-                              isMine ? 'text-dc-primary' : 'text-dc-primary'
-                            }`}
-                          >
-                            {senderName}
-                          </span>
+                          {onSelectUser ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectUser(msg.sender_id)}
+                              onContextMenu={(e) => {
+                                if (!onContextMenuUser) return;
+                                e.preventDefault();
+                                onContextMenuUser(msg.sender_id, e);
+                              }}
+                              className="cursor-pointer text-[15px] font-semibold leading-snug text-dc-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+                            >
+                              {senderName}
+                            </button>
+                          ) : (
+                            <span
+                              className={`text-[15px] font-semibold leading-snug ${
+                                isMine ? 'text-dc-primary' : 'text-dc-primary'
+                              }`}
+                            >
+                              {senderName}
+                            </span>
+                          )}
                           <time
                             dateTime={msg.created_date}
                             title={formatDateTime(msg.created_date)}

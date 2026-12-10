@@ -24,6 +24,10 @@ export const Room = sequelize.define(
             type: DataTypes.UUID,
             allowNull: true
         },
+        category_id: {
+            type: DataTypes.UUID,
+            allowNull: true,
+        },
         channel_type: {
             type: DataTypes.STRING(20),
             allowNull: false,

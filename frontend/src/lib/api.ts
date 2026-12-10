@@ -6,8 +6,10 @@ import type {
   BetterAuthUser,
   ChangePasswordRequest,
   ChatMessage,
+  CreateCategoryRequest,
   CreateChannelRequest,
   CreateInviteRequest,
+  CreateRoleRequest,
   CreateRoomRequest,
   CreateServerRequest,
   HealthResponse,
@@ -25,11 +27,18 @@ import type {
   RoomDetail,
   SendMessageRequest,
   Server,
+  ServerAuditLogItem,
+  ServerBanItem,
+  ServerCategory,
   ServerDetail,
   ServerInvite,
   ServerMemberInfo,
+  ServerRoleItem,
   SignUpEmailRequest,
+  UpdateCategoryRequest,
   UpdateChannelRequest,
+  UpdateMemberRolesRequest,
+  UpdateRoleRequest,
   UpdateRoomRequest,
   UpdateServerMemberRoleRequest,
   UpdateServerRequest,
@@ -140,12 +149,15 @@ export function normalizeAuthUser(raw: BetterAuthUser): User {
     status_modifier_by: raw.status_modifier_by ?? null,
     status: raw.status ?? 'ACTIVE',
     visible_flags: raw.visible_flags ?? true,
+    is_krypta_admin: Boolean(raw.is_krypta_admin),
   };
 }
 
 interface BetterAuthPayload {
   token?: string | null;
   user?: BetterAuthUser;
+  url?: string;
+  redirect?: boolean;
   error?: string;
   message?: string;
   details?: ValidationIssue[] | string[];
@@ -270,6 +282,50 @@ export async function signOutUser(token?: string | null): Promise<void> {
   });
 }
 
+export async function signInWithGoogle(callbackURL?: string): Promise<void> {
+  const targetCallback =
+    callbackURL ||
+    (typeof window !== 'undefined' ? `${window.location.origin}/chat` : 'http://localhost:3001/chat');
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/auth/sign-in/social`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        provider: 'google',
+        callbackURL: targetCallback,
+      }),
+    });
+  } catch {
+    throw new ApiError('ไม่สามารถเชื่อมต่อ API เซิร์ฟเวอร์ที่ http://localhost:3000 ได้', 0);
+  }
+
+  let payload: BetterAuthPayload | null = null;
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    payload = (await response.json()) as BetterAuthPayload;
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      payload?.message || payload?.error || `เข้าสู่ระบบด้วย Google ไม่สำเร็จ (${response.status})`,
+      response.status
+    );
+  }
+
+  if (!payload?.url) {
+    throw new ApiError('ไม่ได้รับลิงก์สำหรับเข้าสู่ระบบด้วย Google', 500);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.location.href = payload.url;
+  }
+}
+
 // Users
 export interface ListUsersParams {
   limit?: number;
@@ -380,11 +436,12 @@ export function getAvatarSrc(
   if (avatarUrl.startsWith('blob:') || avatarUrl.startsWith('data:')) {
     return avatarUrl;
   }
+  if (avatarUrl.startsWith('http://') || avatarUrl.startsWith('https://')) {
+    return avatarUrl;
+  }
   const base = avatarUrl.startsWith('/api/')
     ? `/backend-api/${avatarUrl.slice(5)}`
-    : avatarUrl.startsWith('http')
-      ? avatarUrl
-      : `${API_BASE_URL}${avatarUrl}`;
+    : `${API_BASE_URL}${avatarUrl}`;
   if (!cacheKey) return base;
   const sep = base.includes('?') ? '&' : '?';
   return `${base}${sep}v=${encodeURIComponent(cacheKey)}`;
@@ -758,6 +815,45 @@ export async function deleteChannel(
   });
 }
 
+export async function createCategory(
+  token: string,
+  serverId: string,
+  payload: CreateCategoryRequest
+): Promise<ApiDataResponse<ServerCategory>> {
+  return apiRequest<ApiDataResponse<ServerCategory>>(`/api/servers/${serverId}/categories`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function updateCategory(
+  token: string,
+  serverId: string,
+  categoryId: string,
+  payload: UpdateCategoryRequest
+): Promise<ApiDataResponse<ServerCategory>> {
+  return apiRequest<ApiDataResponse<ServerCategory>>(
+    `/api/servers/${serverId}/categories/${categoryId}`,
+    {
+      method: 'PATCH',
+      token,
+      body: payload,
+    }
+  );
+}
+
+export async function deleteCategory(
+  token: string,
+  serverId: string,
+  categoryId: string
+): Promise<void> {
+  return apiRequest<void>(`/api/servers/${serverId}/categories/${categoryId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
 export async function createInvite(
   token: string,
   serverId: string,
@@ -843,5 +939,125 @@ export async function updateServerMemberRole(
       token,
       body: payload,
     }
+  );
+}
+
+export async function createServerRole(
+  token: string,
+  serverId: string,
+  payload: CreateRoleRequest
+): Promise<ApiDataResponse<ServerRoleItem>> {
+  return apiRequest<ApiDataResponse<ServerRoleItem>>(`/api/servers/${serverId}/roles`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export async function updateServerRole(
+  token: string,
+  serverId: string,
+  roleId: string,
+  payload: UpdateRoleRequest
+): Promise<ApiDataResponse<ServerRoleItem>> {
+  return apiRequest<ApiDataResponse<ServerRoleItem>>(
+    `/api/servers/${serverId}/roles/${roleId}`,
+    {
+      method: 'PATCH',
+      token,
+      body: payload,
+    }
+  );
+}
+
+export async function deleteServerRole(
+  token: string,
+  serverId: string,
+  roleId: string
+): Promise<void> {
+  return apiRequest<void>(`/api/servers/${serverId}/roles/${roleId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function updateMemberRoles(
+  token: string,
+  serverId: string,
+  userId: string,
+  payload: UpdateMemberRolesRequest
+): Promise<ApiDataResponse<{ user_id: string; role_ids: string[] }>> {
+  return apiRequest<ApiDataResponse<{ user_id: string; role_ids: string[] }>>(
+    `/api/servers/${serverId}/members/${userId}/roles`,
+    {
+      method: 'PUT',
+      token,
+      body: payload,
+    }
+  );
+}
+
+export async function fetchServerBans(
+  token: string,
+  serverId: string
+): Promise<ApiDataResponse<ServerBanItem[]>> {
+  return apiRequest<ApiDataResponse<ServerBanItem[]>>(`/api/servers/${serverId}/bans`, {
+    token,
+  });
+}
+
+export async function banServerMember(
+  token: string,
+  serverId: string,
+  userId: string,
+  reason?: string | null
+): Promise<ApiDataResponse<ServerBanItem>> {
+  return apiRequest<ApiDataResponse<ServerBanItem>>(
+    `/api/servers/${serverId}/bans/${userId}`,
+    {
+      method: 'POST',
+      token,
+      body: { reason: reason ?? null },
+    }
+  );
+}
+
+export async function unbanServerMember(
+  token: string,
+  serverId: string,
+  userId: string
+): Promise<void> {
+  return apiRequest<void>(`/api/servers/${serverId}/bans/${userId}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function timeoutServerMember(
+  token: string,
+  serverId: string,
+  userId: string,
+  durationMinutes: number,
+  reason?: string | null
+): Promise<ApiDataResponse<{ user_id: string; timeout_until: string | null }>> {
+  return apiRequest<ApiDataResponse<{ user_id: string; timeout_until: string | null }>>(
+    `/api/servers/${serverId}/members/${userId}/timeout`,
+    {
+      method: 'PATCH',
+      token,
+      body: { duration_minutes: durationMinutes, reason: reason ?? null },
+    }
+  );
+}
+
+export async function fetchServerAuditLogs(
+  token: string,
+  serverId: string,
+  limit = 50,
+  offset = 0
+): Promise<PaginatedResponse<ServerAuditLogItem>> {
+  return apiRequest<PaginatedResponse<ServerAuditLogItem>>(
+    `/api/servers/${serverId}/audit-logs?limit=${limit}&offset=${offset}`,
+    { token }
   );
 }

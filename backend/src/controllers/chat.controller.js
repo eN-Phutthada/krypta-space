@@ -21,6 +21,8 @@ import {
     leaveRoomForUser,
 } from '../socket/index.js';
 import { STATUS_FLAG } from '../constants/status.js';
+import { PERMISSIONS } from '../constants/permissions.js';
+import { hasPermission, resolveMemberPermissions } from '../utils/permissions.js';
 import { USER_SAFE_ATTRIBUTES } from '../models/user.model.js';
 
 export async function createRoom(req, res, next) {
@@ -233,6 +235,29 @@ export async function sendMessage(req, res, next) {
             });
         }
 
+        const room = await Room.findOne({
+            attributes: ['room_id', 'server_id'],
+            where: { room_id: roomId, visible_flags: true },
+        });
+        if (!room) {
+            return res.status(404).json({ error: 'Room not found' });
+        }
+        if (room.server_id) {
+            const { membership, permissions } = await resolveMemberPermissions(
+                room.server_id,
+                senderId
+            );
+            if (!membership || !hasPermission(permissions, PERMISSIONS.SEND_MESSAGES)) {
+                return res.status(403).json({ error: 'Missing SEND_MESSAGES permission' });
+            }
+            if (membership.timeout_until && new Date(membership.timeout_until) > new Date()) {
+                return res.status(403).json({
+                    error: 'You are timed out from sending messages in this server',
+                    timeout_until: membership.timeout_until,
+                });
+            }
+        }
+
         if (reply_to_message_id) {
             const parentMsg = await Message.findOne({
                 attributes: ['message_id'],
@@ -441,7 +466,32 @@ export async function deleteMessage(req, res, next) {
         }
 
         if (message.sender_id !== userId) {
-            return res.status(403).json({ error: 'You can only delete your own message' });
+            const room = await Room.findOne({
+                attributes: ['room_id', 'server_id'],
+                where: { room_id: message.room_id, visible_flags: true },
+            });
+            let canManageMessages = false;
+            if (room?.server_id) {
+                const actorPerms = await resolveMemberPermissions(room.server_id, userId);
+                if (
+                    actorPerms.membership &&
+                    hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_MESSAGES)
+                ) {
+                    const targetPerms = await resolveMemberPermissions(
+                        room.server_id,
+                        message.sender_id
+                    );
+                    if (
+                        actorPerms.membership.role === 'OWNER' ||
+                        targetPerms.membership?.role !== 'OWNER'
+                    ) {
+                        canManageMessages = true;
+                    }
+                }
+            }
+            if (!canManageMessages) {
+                return res.status(403).json({ error: 'You can only delete your own message' });
+            }
         }
 
         const now = new Date();

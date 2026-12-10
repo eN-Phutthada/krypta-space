@@ -4,10 +4,22 @@ import { Op } from 'sequelize';
 import { fromNodeHeaders } from 'better-auth/node';
 import { User } from '../models/index.js';
 import { USER_SAFE_ATTRIBUTES } from '../models/user.model.js';
+import { isKryptaAdminUser } from '../middlewares/auth.js';
 import { STATUS_FLAG } from '../constants/status.js';
 import { USERNAME_CHANGE_COOLDOWN_DAYS } from '../constants/username.js';
 import { auth } from '../lib/auth.js';
 import { AVATAR_UPLOAD_DIR } from '../middlewares/upload.js';
+
+function extractLocalAvatarFilename(imageUrl) {
+  if (typeof imageUrl !== 'string' || !imageUrl.startsWith('/api/users/')) {
+    return null;
+  }
+  const idx = imageUrl.indexOf('?file=');
+  if (idx === -1) return null;
+  const raw = decodeURIComponent(imageUrl.slice(idx + 6).split('&')[0] || '');
+  const safe = path.basename(raw);
+  return safe || null;
+}
 
 export async function createUser(req, res, next) {
   try {
@@ -55,9 +67,10 @@ export async function createUser(req, res, next) {
 export async function listUsers(req, res, next) {
   try {
     const { limit, offset, includeHidden, status } = req.validated.query;
+    const isAdmin = isKryptaAdminUser(req.auth?.user);
 
     const where = {};
-    if (!includeHidden) {
+    if (!includeHidden || !isAdmin) {
       where.visible_flags = true;
     }
     if (status) {
@@ -85,17 +98,24 @@ export async function getUserById(req, res, next) {
   try {
     const { id } = req.validated.params;
     const { includeHidden } = req.validated.query;
+    const isAdmin = isKryptaAdminUser(req.auth?.user);
 
     const user = await User.findOne({
       attributes: USER_SAFE_ATTRIBUTES,
-      where: includeHidden ? { user_id: id } : { user_id: id, visible_flags: true },
+      where: includeHidden && isAdmin ? { user_id: id } : { user_id: id, visible_flags: true },
     });
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    return res.json({ data: user.toSafeJSON() });
+    const safe = user.toSafeJSON();
+    return res.json({
+      data: {
+        ...safe,
+        is_krypta_admin: isKryptaAdminUser(safe),
+      },
+    });
   } catch (error) {
     return next(error);
   }
@@ -104,7 +124,7 @@ export async function getUserById(req, res, next) {
 export async function updateUser(req, res, next) {
   try {
     const { id } = req.validated.params;
-    if (req.auth?.userId !== id) {
+    if (req.auth?.userId !== id && !isKryptaAdminUser(req.auth?.user)) {
       return res.status(403).json({ error: 'You can only update your own profile' });
     }
 
@@ -363,7 +383,7 @@ export async function searchUsers(req, res, next) {
 export async function uploadUserAvatar(req, res, next) {
   try {
     const { id } = req.validated.params;
-    if (req.auth.userId !== id) {
+    if (req.auth.userId !== id && !isKryptaAdminUser(req.auth?.user)) {
       if (req.file) await fs.unlink(req.file.path).catch(() => {});
       return res.status(403).json({ error: 'You can only update your own avatar' });
     }
@@ -378,12 +398,13 @@ export async function uploadUserAvatar(req, res, next) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.avatar_filename) {
-      await fs.unlink(path.join(AVATAR_UPLOAD_DIR, user.avatar_filename)).catch(() => {});
+    const oldFilename = extractLocalAvatarFilename(user.image);
+    if (oldFilename) {
+      await fs.unlink(path.join(AVATAR_UPLOAD_DIR, oldFilename)).catch(() => {});
     }
 
     await user.update({
-      avatar_filename: req.file.filename,
+      image: `/api/users/${id}/avatar?file=${encodeURIComponent(req.file.filename)}`,
       updated_date: new Date(),
       updated_by: req.auth.userId,
     });
@@ -399,15 +420,16 @@ export async function getUserAvatar(req, res, next) {
   try {
     const { id } = req.validated.params;
     const user = await User.findOne({
-      attributes: ['avatar_filename'],
+      attributes: ['image'],
       where: { user_id: id, visible_flags: true },
     });
 
-    if (!user || !user.avatar_filename) {
+    const filename = extractLocalAvatarFilename(user?.image);
+    if (!filename) {
       return res.status(404).json({ error: 'Avatar not found' });
     }
 
-    const filePath = path.join(AVATAR_UPLOAD_DIR, user.avatar_filename);
+    const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
     return res.sendFile(filePath, (err) => {
       if (err && !res.headersSent) {
         res.status(404).json({ error: 'Avatar file not found' });
@@ -421,7 +443,7 @@ export async function getUserAvatar(req, res, next) {
 export async function deleteUserAvatar(req, res, next) {
   try {
     const { id } = req.validated.params;
-    if (req.auth.userId !== id) {
+    if (req.auth.userId !== id && !isKryptaAdminUser(req.auth?.user)) {
       return res.status(403).json({ error: 'You can only delete your own avatar' });
     }
 
@@ -430,10 +452,13 @@ export async function deleteUserAvatar(req, res, next) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.avatar_filename) {
-      await fs.unlink(path.join(AVATAR_UPLOAD_DIR, user.avatar_filename)).catch(() => {});
+    const oldFilename = extractLocalAvatarFilename(user.image);
+    if (oldFilename) {
+      await fs.unlink(path.join(AVATAR_UPLOAD_DIR, oldFilename)).catch(() => {});
+    }
+    if (user.image !== null) {
       await user.update({
-        avatar_filename: null,
+        image: null,
         updated_date: new Date(),
         updated_by: req.auth.userId,
       });

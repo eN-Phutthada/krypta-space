@@ -5,12 +5,20 @@ import {
   ServerModel,
   ServerMember,
   ServerInvite,
+  ServerCategory,
+  ServerRole,
+  ServerMemberRole,
+  ServerBan,
+  ServerAuditLog,
   Room,
   RoomMember,
   User,
 } from '../models/index.js';
+import { DEFAULT_EVERYONE_PERMISSIONS, PERMISSIONS } from '../constants/permissions.js';
 import { STATUS_FLAG } from '../constants/status.js';
 import { USER_SAFE_ATTRIBUTES } from '../models/user.model.js';
+import { recordAuditLog } from '../utils/audit-log.js';
+import { hasPermission, resolveMemberPermissions } from '../utils/permissions.js';
 import {
   closeRoomSockets,
   emitToRoom,
@@ -18,6 +26,16 @@ import {
   joinRoomForUser,
   leaveRoomForUser,
 } from '../socket/index.js';
+
+async function emitToServerMembers(serverId, event, payload) {
+  const members = await ServerMember.findAll({
+    attributes: ['user_id'],
+    where: { server_id: serverId, visible_flags: true },
+  });
+  for (const m of members) {
+    emitToUser(m.user_id, event, payload);
+  }
+}
 
 export async function createServer(req, res, next) {
   try {
@@ -39,6 +57,18 @@ export async function createServer(req, res, next) {
           server_id: server.server_id,
           user_id: actorId,
           role: 'OWNER',
+        },
+        { transaction: t }
+      );
+
+      await ServerRole.create(
+        {
+          server_id: server.server_id,
+          name: '@everyone',
+          position: 0,
+          is_default: true,
+          permissions: DEFAULT_EVERYONE_PERMISSIONS,
+          created_by: actorId,
         },
         { transaction: t }
       );
@@ -143,7 +173,32 @@ export async function getServerDetail(req, res, next) {
       return res.status(404).json({ error: 'Server not found' });
     }
 
-    const [channels, members] = await Promise.all([
+    const activeBan = await ServerBan.findOne({
+      where: {
+        server_id: server.server_id,
+        user_id: userId,
+        visible_flags: true,
+      },
+    });
+    if (activeBan) {
+      return res.status(403).json({
+        error: activeBan.reason
+          ? `You are banned from this server (${activeBan.reason})`
+          : 'You are banned from this server',
+      });
+    }
+
+    const [categories, channels, members, roles, memberRoleRows, myPerms] = await Promise.all([
+      ServerCategory.findAll({
+        where: {
+          server_id: serverId,
+          visible_flags: true,
+        },
+        order: [
+          ['position', 'ASC'],
+          ['category_id', 'ASC'],
+        ],
+      }),
       Room.findAll({
         where: {
           server_id: serverId,
@@ -161,7 +216,29 @@ export async function getServerDetail(req, res, next) {
         },
         order: [['joined_date', 'ASC']],
       }),
+      ServerRole.findAll({
+        where: {
+          server_id: serverId,
+          visible_flags: true,
+        },
+        order: [
+          ['position', 'DESC'],
+          ['role_id', 'ASC'],
+        ],
+      }),
+      ServerMemberRole.findAll({
+        attributes: ['user_id', 'role_id'],
+        where: { server_id: serverId },
+      }),
+      resolveMemberPermissions(serverId, userId),
     ]);
+
+    const memberRoleMap = new Map();
+    for (const row of memberRoleRows) {
+      const list = memberRoleMap.get(row.user_id) ?? [];
+      list.push(row.role_id);
+      memberRoleMap.set(row.user_id, list);
+    }
 
     const users = await User.findAll({
       attributes: USER_SAFE_ATTRIBUTES,
@@ -175,11 +252,17 @@ export async function getServerDetail(req, res, next) {
       data: {
         ...server.toJSON(),
         my_role: myMembership.role,
+        my_timeout_until: myMembership.timeout_until ?? null,
+        my_permissions: [...myPerms.permissions],
+        roles,
+        categories,
         channels,
         members: members.map((m) => ({
           server_member_id: m.server_member_id,
           user_id: m.user_id,
           role: m.role,
+          role_ids: memberRoleMap.get(m.user_id) ?? [],
+          timeout_until: m.timeout_until ?? null,
           joined_date: m.joined_date,
           user: userMap.get(m.user_id) ?? null,
         })),
@@ -196,11 +279,9 @@ export async function updateServer(req, res, next) {
     const { serverId } = req.validated.params;
     const { name } = req.validated.body;
 
-    const membership = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
-      return res.status(403).json({ error: 'Only server owner or admin can update server' });
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_SERVER)) {
+      return res.status(403).json({ error: 'Missing MANAGE_SERVER permission' });
     }
 
     const server = await ServerModel.findOne({
@@ -208,6 +289,21 @@ export async function updateServer(req, res, next) {
     });
     if (!server) {
       return res.status(404).json({ error: 'Server not found' });
+    }
+
+    const activeBan = await ServerBan.findOne({
+      where: {
+        server_id: server.server_id,
+        user_id: userId,
+        visible_flags: true,
+      },
+    });
+    if (activeBan) {
+      return res.status(403).json({
+        error: activeBan.reason
+          ? `You are banned from this server (${activeBan.reason})`
+          : 'You are banned from this server',
+      });
     }
 
     await server.update({
@@ -262,6 +358,18 @@ export async function deleteServer(req, res, next) {
         { visible_flags: false },
         { where: { server_id: serverId }, transaction: t }
       );
+      await ServerCategory.update(
+        { visible_flags: false },
+        { where: { server_id: serverId }, transaction: t }
+      );
+      await ServerRole.update(
+        { visible_flags: false },
+        { where: { server_id: serverId }, transaction: t }
+      );
+      await ServerMemberRole.destroy({
+        where: { server_id: serverId },
+        transaction: t,
+      });
       if (channelIds.length > 0) {
         await Room.update(
           { status: STATUS_FLAG.DELETED, visible_flags: false, updated_date: now, updated_by: actorId },
@@ -292,16 +400,10 @@ export async function createChannel(req, res, next) {
   try {
     const actorId = req.auth.userId;
     const { serverId } = req.validated.params;
-    const { name, channel_type } = req.validated.body;
+    const { name, channel_type, category_id } = req.validated.body;
 
-    const membership = await ServerMember.findOne({
-      where: {
-        server_id: serverId,
-        user_id: actorId,
-        visible_flags: true,
-      },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
       return res.status(403).json({ error: 'Only server owner or admin can create channels' });
     }
 
@@ -310,6 +412,30 @@ export async function createChannel(req, res, next) {
     });
     if (!server) {
       return res.status(404).json({ error: 'Server not found' });
+    }
+
+    const activeBan = await ServerBan.findOne({
+      where: {
+        server_id: server.server_id,
+        user_id: userId,
+        visible_flags: true,
+      },
+    });
+    if (activeBan) {
+      return res.status(403).json({
+        error: activeBan.reason
+          ? `You are banned from this server (${activeBan.reason})`
+          : 'You are banned from this server',
+      });
+    }
+
+    if (category_id) {
+      const category = await ServerCategory.findOne({
+        where: { category_id, server_id: serverId, visible_flags: true },
+      });
+      if (!category) {
+        return res.status(404).json({ error: 'Category not found in this server' });
+      }
     }
 
     const { channel, serverMembers } = await sequelize.transaction(async (t) => {
@@ -331,6 +457,7 @@ export async function createChannel(req, res, next) {
       const created = await Room.create(
         {
           server_id: serverId,
+          category_id: category_id ?? null,
           name,
           is_group: true,
           channel_type,
@@ -367,12 +494,10 @@ export async function updateChannel(req, res, next) {
   try {
     const actorId = req.auth.userId;
     const { serverId, roomId } = req.validated.params;
-    const { name, position } = req.validated.body;
+    const { name, position, category_id } = req.validated.body;
 
-    const membership = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
       return res.status(403).json({ error: 'Only server owner or admin can update channels' });
     }
 
@@ -383,9 +508,19 @@ export async function updateChannel(req, res, next) {
       return res.status(404).json({ error: 'Channel not found in this server' });
     }
 
+    if (category_id) {
+      const category = await ServerCategory.findOne({
+        where: { category_id, server_id: serverId, visible_flags: true },
+      });
+      if (!category) {
+        return res.status(404).json({ error: 'Category not found in this server' });
+      }
+    }
+
     await channel.update({
       ...(name !== undefined ? { name } : {}),
       ...(position !== undefined ? { position } : {}),
+      ...(category_id !== undefined ? { category_id } : {}),
       updated_date: new Date(),
       updated_by: actorId,
     });
@@ -397,15 +532,132 @@ export async function updateChannel(req, res, next) {
   }
 }
 
+export async function createCategory(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId } = req.validated.params;
+    const { name } = req.validated.body;
+
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
+      return res.status(403).json({ error: 'Only server owner or admin can create categories' });
+    }
+
+    const category = await sequelize.transaction(async (t) => {
+      const maxPos =
+        (await ServerCategory.max('position', {
+          where: { server_id: serverId, visible_flags: true },
+          transaction: t,
+        })) ?? -1;
+
+      return ServerCategory.create(
+        {
+          server_id: serverId,
+          name,
+          position: Number(maxPos) + 1,
+          created_by: actorId,
+        },
+        { transaction: t }
+      );
+    });
+
+    const members = await ServerMember.findAll({
+      attributes: ['user_id'],
+      where: { server_id: serverId, visible_flags: true },
+    });
+    for (const m of members) {
+      emitToUser(m.user_id, 'server:category_updated', { server_id: serverId });
+    }
+
+    return res.status(201).json({ data: category });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function updateCategory(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, categoryId } = req.validated.params;
+    const { name, position } = req.validated.body;
+
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
+      return res.status(403).json({ error: 'Only server owner or admin can update categories' });
+    }
+
+    const category = await ServerCategory.findOne({
+      where: { category_id: categoryId, server_id: serverId, visible_flags: true },
+    });
+    if (!category) {
+      return res.status(404).json({ error: 'Category not found in this server' });
+    }
+
+    await category.update({
+      ...(name !== undefined ? { name } : {}),
+      ...(position !== undefined ? { position } : {}),
+    });
+
+    const members = await ServerMember.findAll({
+      attributes: ['user_id'],
+      where: { server_id: serverId, visible_flags: true },
+    });
+    for (const m of members) {
+      emitToUser(m.user_id, 'server:category_updated', { server_id: serverId });
+    }
+
+    return res.json({ data: category });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteCategory(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, categoryId } = req.validated.params;
+
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
+      return res.status(403).json({ error: 'Only server owner or admin can delete categories' });
+    }
+
+    const category = await ServerCategory.findOne({
+      where: { category_id: categoryId, server_id: serverId, visible_flags: true },
+    });
+    if (!category) {
+      return res.status(404).json({ error: 'Category not found in this server' });
+    }
+
+    await sequelize.transaction(async (t) => {
+      await Room.update(
+        { category_id: null },
+        { where: { server_id: serverId, category_id: categoryId }, transaction: t }
+      );
+      await category.update({ visible_flags: false }, { transaction: t });
+    });
+
+    const members = await ServerMember.findAll({
+      attributes: ['user_id'],
+      where: { server_id: serverId, visible_flags: true },
+    });
+    for (const m of members) {
+      emitToUser(m.user_id, 'server:category_updated', { server_id: serverId });
+    }
+
+    return res.status(204).send();
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function deleteChannel(req, res, next) {
   try {
     const actorId = req.auth.userId;
     const { serverId, roomId } = req.validated.params;
 
-    const membership = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_CHANNELS)) {
       return res.status(403).json({ error: 'Only server owner or admin can delete channels' });
     }
 
@@ -456,15 +708,12 @@ export async function createInvite(req, res, next) {
     const { serverId } = req.validated.params;
     const { max_uses, expires_in_hours } = req.validated.body;
 
-    const membership = await ServerMember.findOne({
-      where: {
-        server_id: serverId,
-        user_id: actorId,
-        visible_flags: true,
-      },
-    });
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
     if (!membership) {
       return res.status(403).json({ error: 'You are not a member of this server' });
+    }
+    if (!hasPermission(permissions, PERMISSIONS.CREATE_INVITES)) {
+      return res.status(403).json({ error: 'Missing CREATE_INVITES permission' });
     }
 
     const code = crypto.randomBytes(6).toString('base64url').slice(0, 8);
@@ -491,10 +740,8 @@ export async function listInvites(req, res, next) {
     const actorId = req.auth.userId;
     const { serverId } = req.validated.params;
 
-    const membership = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_INVITES)) {
       return res.status(403).json({ error: 'Only server owner or admin can view invites' });
     }
 
@@ -514,10 +761,8 @@ export async function revokeInvite(req, res, next) {
     const actorId = req.auth.userId;
     const { serverId, inviteId } = req.validated.params;
 
-    const membership = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
+    const { membership, permissions } = await resolveMemberPermissions(serverId, actorId);
+    if (!membership || !hasPermission(permissions, PERMISSIONS.MANAGE_INVITES)) {
       return res.status(403).json({ error: 'Only server owner or admin can revoke invites' });
     }
 
@@ -537,6 +782,7 @@ export async function revokeInvite(req, res, next) {
 
 export async function getInvitePreview(req, res, next) {
   try {
+    const userId = req.auth.userId;
     const { code } = req.validated.params;
     const invite = await ServerInvite.findOne({
       where: { code, visible_flags: true },
@@ -559,6 +805,21 @@ export async function getInvitePreview(req, res, next) {
     });
     if (!server) {
       return res.status(404).json({ error: 'Server not found' });
+    }
+
+    const activeBan = await ServerBan.findOne({
+      where: {
+        server_id: server.server_id,
+        user_id: userId,
+        visible_flags: true,
+      },
+    });
+    if (activeBan) {
+      return res.status(403).json({
+        error: activeBan.reason
+          ? `You are banned from this server (${activeBan.reason})`
+          : 'You are banned from this server',
+      });
     }
 
     const memberCount = await ServerMember.count({
@@ -610,6 +871,21 @@ export async function joinByInvite(req, res, next) {
     });
     if (!server) {
       return res.status(404).json({ error: 'Server not found' });
+    }
+
+    const activeBan = await ServerBan.findOne({
+      where: {
+        server_id: server.server_id,
+        user_id: userId,
+        visible_flags: true,
+      },
+    });
+    if (activeBan) {
+      return res.status(403).json({
+        error: activeBan.reason
+          ? `You are banned from this server (${activeBan.reason})`
+          : 'You are banned from this server',
+      });
     }
 
     const joinResult = await sequelize.transaction(async (t) => {
@@ -757,20 +1033,21 @@ export async function kickServerMember(req, res, next) {
       return res.status(400).json({ error: 'Use leave endpoint to leave the server' });
     }
 
-    const actor = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: actorId, visible_flags: true },
-    });
-    if (!actor || !['OWNER', 'ADMIN'].includes(actor.role)) {
-      return res.status(403).json({ error: 'Only server owner or admin can kick members' });
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.KICK_MEMBERS)) {
+      return res.status(403).json({ error: 'Missing KICK_MEMBERS permission' });
     }
 
-    const target = await ServerMember.findOne({
-      where: { server_id: serverId, user_id: targetUserId, visible_flags: true },
-    });
+    const targetPerms = await resolveMemberPermissions(serverId, targetUserId);
+    const target = targetPerms.membership;
     if (!target) {
       return res.status(404).json({ error: 'Member not found in this server' });
     }
-    if (target.role === 'OWNER' || (actor.role === 'ADMIN' && target.role === 'ADMIN')) {
+    if (
+      target.role === 'OWNER' ||
+      (actorPerms.membership.role !== 'OWNER' &&
+        targetPerms.highestPosition >= actorPerms.highestPosition)
+    ) {
       return res.status(403).json({ error: 'Insufficient permissions to kick this member' });
     }
 
@@ -788,6 +1065,18 @@ export async function kickServerMember(req, res, next) {
           { where: { room_id: { [Op.in]: channelIds }, user_id: targetUserId }, transaction: t }
         );
       }
+      await ServerMemberRole.destroy({
+        where: { server_id: serverId, user_id: targetUserId },
+        transaction: t,
+      });
+      await recordAuditLog({
+        serverId,
+        actorId,
+        action: 'MEMBER_KICK',
+        targetId: targetUserId,
+        targetType: 'USER',
+        transaction: t,
+      });
     });
 
     for (const chId of channelIds) {
@@ -832,20 +1121,515 @@ export async function updateServerMemberRole(req, res, next) {
 
     await target.update({ role });
 
-    const members = await ServerMember.findAll({
-      attributes: ['user_id'],
-      where: { server_id: serverId, visible_flags: true },
-    });
     const payload = {
       server_id: serverId,
       user_id: targetUserId,
       role,
     };
-    for (const m of members) {
-      emitToUser(m.user_id, 'server:member_role_updated', payload);
-    }
+    await emitToServerMembers(serverId, 'server:member_role_updated', payload);
 
     return res.json({ data: target });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function createRole(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId } = req.validated.params;
+    const { name, color, permissions } = req.validated.body;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_ROLES)) {
+      return res.status(403).json({ error: 'Missing MANAGE_ROLES permission' });
+    }
+
+    if (
+      permissions.includes(PERMISSIONS.ADMINISTRATOR) &&
+      !actorPerms.permissions.has(PERMISSIONS.ADMINISTRATOR)
+    ) {
+      return res.status(403).json({ error: 'Cannot grant ADMINISTRATOR without having it' });
+    }
+
+    const role = await sequelize.transaction(async (t) => {
+      const maxPos =
+        (await ServerRole.max('position', {
+          where: { server_id: serverId, visible_flags: true },
+          transaction: t,
+        })) ?? 0;
+
+      return ServerRole.create(
+        {
+          server_id: serverId,
+          name,
+          color: color ?? null,
+          position: Math.max(1, Number(maxPos) + 1),
+          permissions: [...new Set(permissions)],
+          is_default: false,
+          created_by: actorId,
+        },
+        { transaction: t }
+      );
+    });
+
+    await emitToServerMembers(serverId, 'server:roles_updated', { server_id: serverId });
+    return res.status(201).json({ data: role });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function updateRole(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, roleId } = req.validated.params;
+    const { name, color, position, permissions } = req.validated.body;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_ROLES)) {
+      return res.status(403).json({ error: 'Missing MANAGE_ROLES permission' });
+    }
+
+    const role = await ServerRole.findOne({
+      where: { role_id: roleId, server_id: serverId, visible_flags: true },
+    });
+    if (!role) {
+      return res.status(404).json({ error: 'Role not found in this server' });
+    }
+
+    if (
+      !role.is_default &&
+      actorPerms.membership.role !== 'OWNER' &&
+      role.position >= actorPerms.highestPosition
+    ) {
+      return res.status(403).json({ error: 'Cannot edit a role equal to or higher than yours' });
+    }
+
+    if (permissions !== undefined) {
+      if (role.is_default && permissions.includes(PERMISSIONS.ADMINISTRATOR)) {
+        return res.status(400).json({ error: 'Cannot grant ADMINISTRATOR to @everyone' });
+      }
+      if (
+        permissions.includes(PERMISSIONS.ADMINISTRATOR) &&
+        !actorPerms.permissions.has(PERMISSIONS.ADMINISTRATOR)
+      ) {
+        return res.status(403).json({ error: 'Cannot grant ADMINISTRATOR without having it' });
+      }
+    }
+
+    const updates = {};
+    if (!role.is_default && name !== undefined) updates.name = name;
+    if (color !== undefined) updates.color = color;
+    if (!role.is_default && position !== undefined) updates.position = Math.max(1, position);
+    if (permissions !== undefined) updates.permissions = [...new Set(permissions)];
+
+    await role.update(updates);
+    await emitToServerMembers(serverId, 'server:roles_updated', { server_id: serverId });
+    return res.json({ data: role });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteRole(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, roleId } = req.validated.params;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_ROLES)) {
+      return res.status(403).json({ error: 'Missing MANAGE_ROLES permission' });
+    }
+
+    const role = await ServerRole.findOne({
+      where: { role_id: roleId, server_id: serverId, visible_flags: true },
+    });
+    if (!role) {
+      return res.status(404).json({ error: 'Role not found in this server' });
+    }
+    if (role.is_default) {
+      return res.status(400).json({ error: 'Cannot delete the default @everyone role' });
+    }
+    if (actorPerms.membership.role !== 'OWNER' && role.position >= actorPerms.highestPosition) {
+      return res.status(403).json({ error: 'Cannot delete a role equal to or higher than yours' });
+    }
+
+    await sequelize.transaction(async (t) => {
+      await role.update({ visible_flags: false }, { transaction: t });
+      await ServerMemberRole.destroy({
+        where: { server_id: serverId, role_id: roleId },
+        transaction: t,
+      });
+    });
+
+    await emitToServerMembers(serverId, 'server:roles_updated', { server_id: serverId });
+    return res.status(204).send();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function updateMemberRoles(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, userId: targetUserId } = req.validated.params;
+    const uniqueRoleIds = [...new Set(req.validated.body.role_ids)];
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_ROLES)) {
+      return res.status(403).json({ error: 'Missing MANAGE_ROLES permission' });
+    }
+
+    const targetMember = await ServerMember.findOne({
+      where: { server_id: serverId, user_id: targetUserId, visible_flags: true },
+    });
+    if (!targetMember) {
+      return res.status(404).json({ error: 'Member not found in this server' });
+    }
+
+    if (uniqueRoleIds.length > 0) {
+      const validRoles = await ServerRole.findAll({
+        where: {
+          server_id: serverId,
+          role_id: { [Op.in]: uniqueRoleIds },
+          is_default: false,
+          visible_flags: true,
+        },
+      });
+      if (validRoles.length !== uniqueRoleIds.length) {
+        return res.status(400).json({ error: 'One or more role_ids are invalid for this server' });
+      }
+      if (
+        actorPerms.membership.role !== 'OWNER' &&
+        validRoles.some((r) => r.position >= actorPerms.highestPosition)
+      ) {
+        return res
+          .status(403)
+          .json({ error: 'Cannot assign a role equal to or higher than yours' });
+      }
+    }
+
+    await sequelize.transaction(async (t) => {
+      await ServerMemberRole.destroy({
+        where: { server_id: serverId, user_id: targetUserId },
+        transaction: t,
+      });
+      if (uniqueRoleIds.length > 0) {
+        await ServerMemberRole.bulkCreate(
+          uniqueRoleIds.map((roleId) => ({
+            server_id: serverId,
+            user_id: targetUserId,
+            role_id: roleId,
+          })),
+          { transaction: t }
+        );
+      }
+    });
+
+    await emitToServerMembers(serverId, 'server:member_roles_updated', {
+      server_id: serverId,
+      user_id: targetUserId,
+      role_ids: uniqueRoleIds,
+    });
+    await recordAuditLog({
+      serverId,
+      actorId,
+      action: 'MEMBER_ROLES_UPDATE',
+      targetId: targetUserId,
+      targetType: 'USER',
+      metadata: { role_ids: uniqueRoleIds },
+    });
+
+    return res.json({ data: { user_id: targetUserId, role_ids: uniqueRoleIds } });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function listServerBans(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId } = req.validated.params;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.BAN_MEMBERS)) {
+      return res.status(403).json({ error: 'Missing BAN_MEMBERS permission' });
+    }
+
+    const bans = await ServerBan.findAll({
+      where: { server_id: serverId, visible_flags: true },
+      order: [['created_date', 'DESC']],
+    });
+
+    const userIds = [
+      ...new Set(bans.flatMap((b) => [b.user_id, b.banned_by]).filter(Boolean)),
+    ];
+    const users =
+      userIds.length > 0
+        ? await User.findAll({
+            attributes: USER_SAFE_ATTRIBUTES,
+            where: { user_id: { [Op.in]: userIds } },
+          })
+        : [];
+    const userMap = new Map(users.map((u) => [u.user_id, u.toSafeJSON()]));
+
+    return res.json({
+      data: bans.map((b) => ({
+        ...b.toJSON(),
+        user: userMap.get(b.user_id) ?? null,
+        banned_by_user: userMap.get(b.banned_by) ?? null,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function banServerMember(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, userId: targetUserId } = req.validated.params;
+    const { reason } = req.validated.body;
+
+    if (actorId === targetUserId) {
+      return res.status(400).json({ error: 'You cannot ban yourself' });
+    }
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.BAN_MEMBERS)) {
+      return res.status(403).json({ error: 'Missing BAN_MEMBERS permission' });
+    }
+
+    const targetPerms = await resolveMemberPermissions(serverId, targetUserId);
+    if (targetPerms.membership) {
+      if (
+        targetPerms.membership.role === 'OWNER' ||
+        (actorPerms.membership.role !== 'OWNER' &&
+          targetPerms.highestPosition >= actorPerms.highestPosition)
+      ) {
+        return res.status(403).json({ error: 'Insufficient permissions to ban this member' });
+      }
+    }
+
+    const channels = await Room.findAll({
+      attributes: ['room_id'],
+      where: { server_id: serverId, visible_flags: true },
+    });
+    const channelIds = channels.map((c) => c.room_id);
+
+    const ban = await sequelize.transaction(async (t) => {
+      const [record, created] = await ServerBan.findOrCreate({
+        where: { server_id: serverId, user_id: targetUserId },
+        defaults: {
+          banned_by: actorId,
+          reason: reason ?? null,
+          visible_flags: true,
+        },
+        transaction: t,
+      });
+      if (!created) {
+        await record.update(
+          {
+            banned_by: actorId,
+            reason: reason ?? null,
+            created_date: new Date(),
+            visible_flags: true,
+          },
+          { transaction: t }
+        );
+      }
+
+      if (targetPerms.membership) {
+        await targetPerms.membership.update({ visible_flags: false }, { transaction: t });
+      }
+      if (channelIds.length > 0) {
+        await RoomMember.update(
+          { visible_flags: false },
+          { where: { room_id: { [Op.in]: channelIds }, user_id: targetUserId }, transaction: t }
+        );
+      }
+      await ServerMemberRole.destroy({
+        where: { server_id: serverId, user_id: targetUserId },
+        transaction: t,
+      });
+
+      await recordAuditLog({
+        serverId,
+        actorId,
+        action: 'MEMBER_BAN',
+        targetId: targetUserId,
+        targetType: 'USER',
+        reason: reason ?? null,
+        transaction: t,
+      });
+
+      return record;
+    });
+
+    for (const chId of channelIds) {
+      leaveRoomForUser(targetUserId, chId);
+      emitToRoom(chId, 'room:members_updated', {
+        room_id: chId,
+        action: 'removed',
+        actor_id: actorId,
+        target_user_ids: [targetUserId],
+      });
+    }
+    emitToUser(targetUserId, 'server:removed', { server_id: serverId, banned: true });
+
+    return res.status(201).json({ data: ban });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function unbanServerMember(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, userId: targetUserId } = req.validated.params;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (!actorPerms.membership || !hasPermission(actorPerms.permissions, PERMISSIONS.BAN_MEMBERS)) {
+      return res.status(403).json({ error: 'Missing BAN_MEMBERS permission' });
+    }
+
+    const ban = await ServerBan.findOne({
+      where: { server_id: serverId, user_id: targetUserId, visible_flags: true },
+    });
+    if (!ban) {
+      return res.status(404).json({ error: 'Ban record not found' });
+    }
+
+    await sequelize.transaction(async (t) => {
+      await ban.update({ visible_flags: false }, { transaction: t });
+      await recordAuditLog({
+        serverId,
+        actorId,
+        action: 'MEMBER_UNBAN',
+        targetId: targetUserId,
+        targetType: 'USER',
+        transaction: t,
+      });
+    });
+
+    return res.status(204).send();
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function timeoutServerMember(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId, userId: targetUserId } = req.validated.params;
+    const { duration_minutes, reason } = req.validated.body;
+
+    if (actorId === targetUserId) {
+      return res.status(400).json({ error: 'You cannot timeout yourself' });
+    }
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (
+      !actorPerms.membership ||
+      !hasPermission(actorPerms.permissions, PERMISSIONS.MODERATE_MEMBERS)
+    ) {
+      return res.status(403).json({ error: 'Missing MODERATE_MEMBERS permission' });
+    }
+
+    const targetPerms = await resolveMemberPermissions(serverId, targetUserId);
+    const target = targetPerms.membership;
+    if (!target) {
+      return res.status(404).json({ error: 'Member not found in this server' });
+    }
+    if (
+      target.role === 'OWNER' ||
+      (actorPerms.membership.role !== 'OWNER' &&
+        targetPerms.highestPosition >= actorPerms.highestPosition)
+    ) {
+      return res.status(403).json({ error: 'Insufficient permissions to timeout this member' });
+    }
+
+    const timeoutUntil =
+      duration_minutes > 0 ? new Date(Date.now() + duration_minutes * 60 * 1000) : null;
+
+    await sequelize.transaction(async (t) => {
+      await target.update({ timeout_until: timeoutUntil }, { transaction: t });
+      await recordAuditLog({
+        serverId,
+        actorId,
+        action: duration_minutes > 0 ? 'MEMBER_TIMEOUT' : 'MEMBER_TIMEOUT_CLEAR',
+        targetId: targetUserId,
+        targetType: 'USER',
+        reason: reason ?? null,
+        metadata: { duration_minutes, timeout_until: timeoutUntil?.toISOString() ?? null },
+        transaction: t,
+      });
+    });
+
+    await emitToServerMembers(serverId, 'server:member_timeout_updated', {
+      server_id: serverId,
+      user_id: targetUserId,
+      timeout_until: timeoutUntil?.toISOString() ?? null,
+    });
+
+    return res.json({
+      data: {
+        user_id: targetUserId,
+        timeout_until: timeoutUntil,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function listAuditLogs(req, res, next) {
+  try {
+    const actorId = req.auth.userId;
+    const { serverId } = req.validated.params;
+    const { limit, offset } = req.validated.query;
+
+    const actorPerms = await resolveMemberPermissions(serverId, actorId);
+    if (
+      !actorPerms.membership ||
+      (!hasPermission(actorPerms.permissions, PERMISSIONS.VIEW_AUDIT_LOG) &&
+        !hasPermission(actorPerms.permissions, PERMISSIONS.MANAGE_SERVER))
+    ) {
+      return res.status(403).json({ error: 'Missing VIEW_AUDIT_LOG permission' });
+    }
+
+    const { rows, count } = await ServerAuditLog.findAndCountAll({
+      where: { server_id: serverId },
+      limit,
+      offset,
+      order: [['created_date', 'DESC']],
+    });
+
+    const userIds = [
+      ...new Set(
+        rows
+          .flatMap((r) => [r.actor_id, r.target_type === 'USER' ? r.target_id : null])
+          .filter(Boolean)
+      ),
+    ];
+    const users =
+      userIds.length > 0
+        ? await User.findAll({
+            attributes: USER_SAFE_ATTRIBUTES,
+            where: { user_id: { [Op.in]: userIds } },
+          })
+        : [];
+    const userMap = new Map(users.map((u) => [u.user_id, u.toSafeJSON()]));
+
+    return res.json({
+      data: rows.map((r) => ({
+        ...r.toJSON(),
+        actor: userMap.get(r.actor_id) ?? null,
+        target_user: r.target_type === 'USER' && r.target_id ? userMap.get(r.target_id) ?? null : null,
+      })),
+      meta: { total: count, limit, offset },
+    });
   } catch (err) {
     return next(err);
   }

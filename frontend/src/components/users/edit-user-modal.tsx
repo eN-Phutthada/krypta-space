@@ -52,6 +52,7 @@ export function EditUserModal({
   const [pendingAvatarFile, setPendingAvatarFile] = useState<File | null>(null);
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const [avatarVersion, setAvatarVersion] = useState<string | null>(null);
+  const [confirmDeleteAvatar, setConfirmDeleteAvatar] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -63,10 +64,11 @@ export function EditUserModal({
       return null;
     });
     setAvatarVersion(null);
+    setConfirmDeleteAvatar(false);
     setTab('profile');
     setDisplayName(user.name ?? '');
-    setUsername(user.displayUsername ?? user.username);
-    setEmail(user.email);
+    setUsername(user.displayUsername ?? user.username ?? '');
+    setEmail(user.email ?? '');
     setStatus(user.status);
     setCurrentPassword('');
     setNewPassword('');
@@ -116,6 +118,7 @@ export function EditUserModal({
         updated_date: res.data.updated_date ?? new Date().toISOString(),
       };
       setAvatarPreviewUser(updated);
+      setConfirmDeleteAvatar(false);
       setPendingAvatarFile(null);
       setAvatarVersion(String(Date.now()));
       setLocalPreviewUrl((prev) => {
@@ -135,6 +138,7 @@ export function EditUserModal({
         updated_date: new Date().toISOString(),
       };
       setAvatarPreviewUser(updated);
+      setConfirmDeleteAvatar(false);
       setAvatarVersion(String(Date.now()));
       setLocalPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
@@ -148,7 +152,7 @@ export function EditUserModal({
 
   const displayUser = avatarPreviewUser ?? user;
   const effectiveCacheKey = avatarVersion ?? displayUser.updated_date;
-  const currentDisplayUsername = user.displayUsername ?? user.username;
+  const currentDisplayUsername = user.displayUsername ?? user.username ?? '';
   const usernameCooldown = getUsernameCooldownInfo(user.username_changed_at);
 
   const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -201,7 +205,7 @@ export function EditUserModal({
         return;
       }
       const isDifferentLowercase =
-        trimmedName.toLowerCase() !== user.username.toLowerCase();
+        trimmedName.toLowerCase() !== (user.username ?? '').toLowerCase();
       if (isDifferentLowercase && usernameCooldown.isOnCooldown && usernameCooldown.nextAllowedAt) {
         setLocalError(
           `เปลี่ยนชื่อผู้ใช้ใหม่ได้ 1 ครั้งทุก 7 วัน (เปลี่ยนได้อีกครั้งวันที่ ${formatDateTime(
@@ -415,16 +419,39 @@ export function EditUserModal({
                           ยกเลิก
                         </button>
                       ) : displayUser.avatar_url ? (
-                        <button
-                          type="button"
-                          disabled={avatarUploadMutation.isPending || avatarDeleteMutation.isPending}
-                          onClick={() => avatarDeleteMutation.mutate()}
-                          aria-label="ลบรูปโปรไฟล์"
-                          title="ลบรูปโปรไฟล์"
-                          className="inline-flex cursor-pointer items-center rounded-[3px] p-1.5 text-dc-muted transition-colors hover:bg-dc-red/15 hover:text-dc-red disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        confirmDeleteAvatar ? (
+                          <div className="inline-flex items-center gap-1 rounded-[3px] border border-dc-red/40 bg-dc-red/10 p-0.5">
+                            <button
+                              type="button"
+                              disabled={avatarDeleteMutation.isPending}
+                              onClick={() => avatarDeleteMutation.mutate()}
+                              className="cursor-pointer whitespace-nowrap rounded-[2px] bg-dc-red px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-dc-red-hover disabled:opacity-50"
+                            >
+                              {avatarDeleteMutation.isPending ? 'กำลังลบ...' : 'ยืนยันลบ'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={avatarDeleteMutation.isPending}
+                              onClick={() => setConfirmDeleteAvatar(false)}
+                              aria-label="ยกเลิกการลบรูปโปรไฟล์"
+                              title="ยกเลิก"
+                              className="inline-flex cursor-pointer items-center rounded-[2px] p-1 text-dc-muted transition-colors hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={avatarUploadMutation.isPending || avatarDeleteMutation.isPending}
+                            onClick={() => setConfirmDeleteAvatar(true)}
+                            aria-label="ลบรูปโปรไฟล์"
+                            title="ลบรูปโปรไฟล์"
+                            className="inline-flex cursor-pointer items-center rounded-[3px] p-1.5 text-dc-muted transition-colors hover:bg-dc-red/15 hover:text-dc-red disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )
                       ) : null}
                     </div>
                   </div>

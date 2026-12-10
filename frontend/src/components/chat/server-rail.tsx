@@ -4,7 +4,7 @@ import Link from 'next/link';
 import {
   Activity,
   Compass,
-  MessagesSquare,
+  MessageSquare,
   Moon,
   Plus,
   Sun,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { Server } from '@/types/api';
 import { getAvatarColor } from '@/lib/format';
+import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 import { Skeleton } from '@/components/ui';
 
@@ -41,55 +42,54 @@ export function ServerRail({
   onOpenCreateServer,
   onOpenJoinInvite,
 }: ServerRailProps) {
+  const { user } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const isHomeActive = selectedServerId === null;
+  const isKryptaAdmin = Boolean(user?.is_krypta_admin);
 
   return (
     <nav
       aria-label="แถบเซิร์ฟเวอร์หลัก"
-      className="flex h-full w-[64px] shrink-0 flex-col justify-between bg-dc-rail py-3 md:w-[72px]"
+      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-dc-border-strong/60 bg-dc-rail px-2.5 py-2 md:h-full md:w-[72px] md:flex-col md:justify-between md:overflow-hidden md:border-b-0 md:px-0 md:py-2.5"
     >
-      {/* Top / Main Server Stack */}
-      <div className="no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5">
+      {/* Top / Main Server Stack (scrolls independently on short viewports) */}
+      <div className="no-scrollbar flex min-h-0 items-center gap-2 md:w-full md:flex-1 md:flex-col md:items-center md:gap-1.5 md:overflow-y-auto md:overflow-x-hidden md:py-0.5">
         {/* Home / Direct Messages */}
-        <div className="group relative flex w-full shrink-0 items-center justify-center">
+        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
           <span
             aria-hidden="true"
-            className={`absolute left-0 w-1 rounded-r-full bg-dc-primary transition-all duration-150 ${isHomeActive
-                ? 'h-10 opacity-100'
+            className={`absolute left-0 hidden w-1 rounded-r-full bg-dc-primary transition-all duration-150 md:block ${
+              isHomeActive
+                ? 'h-9 opacity-100'
                 : 'h-2 opacity-0 group-hover:h-5 group-hover:opacity-100'
-              }`}
+            }`}
           />
           <button
             type="button"
             onClick={onSelectHome}
             aria-label="ข้อความส่วนตัวและกลุ่ม"
+            title="ข้อความส่วนตัวและกลุ่ม"
             aria-pressed={isHomeActive}
-            className={`flex h-11 w-11 cursor-pointer items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${isHomeActive
+            className={`flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-11 md:w-11 ${
+              isHomeActive
                 ? 'rounded-2xl bg-dc-brand text-white shadow-sm'
-                : 'rounded-[24px] bg-dc-canvas text-dc-normal hover:rounded-2xl hover:bg-dc-brand hover:text-white'
-              }`}
+                : 'rounded-[22px] bg-dc-canvas text-dc-normal hover:rounded-2xl hover:bg-dc-brand hover:text-white'
+            }`}
           >
-            <MessagesSquare className="h-5 w-5" strokeWidth={2} />
+            <MessageSquare className="h-5 w-5" strokeWidth={2} />
           </button>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[66px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong md:group-hover:block"
-          >
-            ข้อความส่วนตัวและกลุ่ม
-          </span>
         </div>
 
         <div
           aria-hidden="true"
-          className="my-0.5 h-[2px] w-8 shrink-0 rounded-full bg-dc-border"
+          className="h-6 w-px shrink-0 rounded-full bg-dc-border md:my-0.5 md:h-[2px] md:w-8"
         />
 
         {/* Server List */}
         {isLoading ? (
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 md:flex-col">
             {[0, 1, 2].map((i) => (
-              <Skeleton key={i} className="h-11 w-11 shrink-0 rounded-full md:h-12 md:w-12" />
+              <Skeleton key={i} className="h-10 w-10 shrink-0 rounded-full md:h-11 md:w-11" />
             ))}
           </div>
         ) : (
@@ -99,132 +99,100 @@ export function ServerRail({
             return (
               <div
                 key={server.server_id}
-                className="group relative flex w-full shrink-0 items-center justify-center"
+                className="group relative flex shrink-0 items-center justify-center md:w-full"
               >
                 <span
                   aria-hidden="true"
-                  className={`absolute left-0 w-1 rounded-r-full bg-dc-primary transition-all duration-150 ${active
-                      ? 'h-10 opacity-100'
+                  className={`absolute left-0 hidden w-1 rounded-r-full bg-dc-primary transition-all duration-150 md:block ${
+                    active
+                      ? 'h-9 opacity-100'
                       : 'h-2 opacity-0 group-hover:h-5 group-hover:opacity-100'
-                    }`}
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => onSelectServer(server.server_id)}
                   aria-label={server.name}
+                  title={server.name}
                   aria-pressed={active}
                   style={active ? undefined : { backgroundColor: bg }}
-                  className={`flex h-11 w-11 cursor-pointer items-center justify-center text-xs font-bold text-white transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${active
+                  className={`flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center text-xs font-bold text-white transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-11 md:w-11 ${
+                    active
                       ? 'rounded-2xl bg-dc-brand shadow-sm'
-                      : 'rounded-[24px] opacity-90 hover:rounded-2xl hover:opacity-100'
-                    }`}
+                      : 'rounded-[22px] opacity-90 hover:rounded-2xl hover:opacity-100'
+                  }`}
                 >
                   {getServerInitials(server.name)}
                 </button>
-                <span
-                  role="tooltip"
-                  className="pointer-events-none absolute left-[66px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong md:group-hover:block"
-                >
-                  {server.name}
-                </span>
               </div>
             );
           })
         )}
 
         {/* Create Server */}
-        <div className="group relative flex w-full shrink-0 items-center justify-center">
+        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
           <button
             type="button"
             onClick={onOpenCreateServer}
             aria-label="สร้างเซิร์ฟเวอร์ใหม่"
-            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
+            title="สร้างเซิร์ฟเวอร์ใหม่"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[22px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-11 md:w-11"
           >
             <Plus className="h-5 w-5" strokeWidth={2.25} />
           </button>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[66px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong md:group-hover:block"
-          >
-            สร้างเซิร์ฟเวอร์ใหม่
-          </span>
         </div>
 
         {/* Join by Invite */}
-        <div className="group relative flex w-full shrink-0 items-center justify-center">
+        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
           <button
             type="button"
             onClick={onOpenJoinInvite}
             aria-label="เข้าร่วมด้วย Invite Link"
-            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
+            title="เข้าร่วมด้วย Invite Link"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[22px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-11 md:w-11"
           >
             <Compass className="h-5 w-5" strokeWidth={2} />
           </button>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[66px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong md:group-hover:block"
-          >
-            เข้าร่วมด้วย Invite Link
-          </span>
         </div>
       </div>
 
       {/* Bottom Desktop Utility Links (Users, Health, Theme) */}
-      <div className="hidden md:flex md:w-full md:flex-col md:items-center md:gap-2 md:pt-2">
+      <div className="hidden shrink-0 bg-dc-rail md:flex md:w-full md:flex-col md:items-center md:gap-1.5 md:pt-2">
         <div className="h-[2px] w-8 rounded-full bg-dc-border" />
 
-        <div className="group relative flex items-center justify-center">
+        {isKryptaAdmin ? (
           <Link
             href="/users"
             aria-label="ผู้ใช้งาน"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+            title="ผู้ใช้งาน"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
           >
             <Users className="h-4 w-4" strokeWidth={2} />
           </Link>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[62px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong group-hover:block"
-          >
-            ผู้ใช้งาน
-          </span>
-        </div>
+        ) : null}
 
-        <div className="group relative flex items-center justify-center">
-          <Link
-            href="/"
-            aria-label="สถานะระบบ"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
-          >
-            <Activity className="h-4 w-4" strokeWidth={2} />
-          </Link>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[62px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong group-hover:block"
-          >
-            สถานะระบบ
-          </span>
-        </div>
+        <Link
+          href="/"
+          aria-label="สถานะระบบ"
+          title="สถานะระบบ"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+        >
+          <Activity className="h-4 w-4" strokeWidth={2} />
+        </Link>
 
-        <div className="group relative flex items-center justify-center">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === 'dark' ? 'เปลี่ยนเป็นธีมสว่าง' : 'เปลี่ยนเป็นธีมมืด'}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4" strokeWidth={2} />
-            ) : (
-              <Moon className="h-4 w-4" strokeWidth={2} />
-            )}
-          </button>
-          <span
-            role="tooltip"
-            className="pointer-events-none absolute left-[62px] z-50 hidden whitespace-nowrap rounded-md bg-dc-floating px-2.5 py-1.5 text-xs font-semibold text-dc-primary shadow-lg ring-1 ring-dc-border-strong group-hover:block"
-          >
-            {theme === 'dark' ? 'โหมดสว่าง (Light)' : 'โหมดมืด (Dark)'}
-          </span>
-        </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'เปลี่ยนเป็นธีมสว่าง' : 'เปลี่ยนเป็นธีมมืด'}
+          title={theme === 'dark' ? 'โหมดสว่าง (Light)' : 'โหมดมืด (Dark)'}
+          className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-dc-canvas text-dc-muted transition-colors duration-150 hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand"
+        >
+          {theme === 'dark' ? (
+            <Sun className="h-4 w-4" strokeWidth={2} />
+          ) : (
+            <Moon className="h-4 w-4" strokeWidth={2} />
+          )}
+        </button>
       </div>
     </nav>
   );

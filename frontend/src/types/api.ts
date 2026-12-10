@@ -63,6 +63,7 @@ export interface User {
   status_modifier_by: string | null;
   status: UserStatus;
   visible_flags: boolean;
+  is_krypta_admin?: boolean;
 }
 
 export interface LoginRequest {
@@ -92,6 +93,7 @@ export interface BetterAuthUser {
   status_modifier_by?: string | null;
   status?: UserStatus;
   visible_flags?: boolean;
+  is_krypta_admin?: boolean;
 }
 
 export interface BetterAuthSession {
@@ -128,6 +130,7 @@ export interface UpdateUserRequest {
   password?: string;
   status?: UserStatus;
   visible_flags?: boolean;
+  is_krypta_admin?: boolean;
 }
 
 export interface UpdateUserStatusRequest {
@@ -141,12 +144,38 @@ export interface ChangePasswordRequest {
 
 export type ServerRole = 'OWNER' | 'ADMIN' | 'MEMBER';
 export type ChannelType = 'TEXT' | 'VOICE';
+export type PermissionKey =
+  | 'ADMINISTRATOR'
+  | 'MANAGE_SERVER'
+  | 'MANAGE_ROLES'
+  | 'MANAGE_CHANNELS'
+  | 'MANAGE_MESSAGES'
+  | 'KICK_MEMBERS'
+  | 'BAN_MEMBERS'
+  | 'MODERATE_MEMBERS'
+  | 'VIEW_AUDIT_LOG'
+  | 'CREATE_INVITES'
+  | 'MANAGE_INVITES'
+  | 'SEND_MESSAGES';
+
+export interface ServerRoleItem {
+  role_id: string;
+  server_id: string;
+  name: string;
+  color: string | null;
+  position: number;
+  permissions: PermissionKey[];
+  is_default: boolean;
+  created_date: string;
+  visible_flags: boolean;
+}
 
 export interface Room {
   room_id: string;
   name: string | null;
   is_group: boolean;
   server_id?: string | null;
+  category_id?: string | null;
   channel_type?: ChannelType;
   position?: number;
   created_date: string;
@@ -236,6 +265,7 @@ export interface ChatMessage {
   updated_date: string | null;
   status: UserStatus;
   visible_flags: boolean;
+  is_krypta_admin?: boolean;
 }
 
 export interface SendMessageRequest {
@@ -262,12 +292,27 @@ export interface ServerMemberInfo {
   server_member_id: string;
   user_id: string;
   role: ServerRole;
+  role_ids?: string[];
+  timeout_until?: string | null;
   joined_date: string;
   user: User | null;
 }
 
+export interface ServerCategory {
+  category_id: string;
+  server_id: string;
+  name: string;
+  position: number;
+  created_date: string;
+  visible_flags: boolean;
+}
+
 export interface ServerDetail extends Server {
   my_role: ServerRole;
+  my_timeout_until?: string | null;
+  my_permissions?: PermissionKey[];
+  roles?: ServerRoleItem[];
+  categories?: ServerCategory[];
   channels: Room[];
   members: ServerMemberInfo[];
 }
@@ -308,9 +353,20 @@ export interface UpdateServerRequest {
 export interface CreateChannelRequest {
   name: string;
   channel_type?: ChannelType;
+  category_id?: string | null;
 }
 
 export interface UpdateChannelRequest {
+  name?: string;
+  position?: number;
+  category_id?: string | null;
+}
+
+export interface CreateCategoryRequest {
+  name: string;
+}
+
+export interface UpdateCategoryRequest {
   name?: string;
   position?: number;
 }
@@ -322,6 +378,48 @@ export interface CreateInviteRequest {
 
 export interface UpdateServerMemberRoleRequest {
   role: Exclude<ServerRole, 'OWNER'>;
+}
+
+export interface CreateRoleRequest {
+  name: string;
+  color?: string | null;
+  permissions: PermissionKey[];
+}
+
+export interface UpdateRoleRequest {
+  name?: string;
+  color?: string | null;
+  position?: number;
+  permissions?: PermissionKey[];
+}
+
+export interface UpdateMemberRolesRequest {
+  role_ids: string[];
+}
+
+export interface ServerBanItem {
+  ban_id: string;
+  server_id: string;
+  user_id: string;
+  banned_by: string;
+  reason: string | null;
+  created_date: string;
+  user: User | null;
+  banned_by_user: User | null;
+}
+
+export interface ServerAuditLogItem {
+  log_id: string;
+  server_id: string;
+  actor_id: string;
+  action: string;
+  target_id: string | null;
+  target_type: string | null;
+  reason: string | null;
+  metadata: Record<string, unknown> | null;
+  created_date: string;
+  actor: User | null;
+  target_user: User | null;
 }
 
 export interface JoinInviteResponse {

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation } from '@tanstack/react-query';
-import { loginUser, signUpUser } from '@/lib/api';
+import { loginUser, signInWithGoogle, signUpUser } from '@/lib/api';
 import { validateUsername } from '@/lib/format';
 import { useAuth } from '@/providers/auth-provider';
 import { ErrorBanner, PasswordInput, Skeleton } from '@/components/ui';
@@ -20,6 +20,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [isRedirectingGoogle, setIsRedirectingGoogle] = useState(false);
 
   useEffect(() => {
     if (isHydrated && !isLoadingUser && user) {
@@ -55,12 +56,23 @@ export default function LoginPage() {
     },
   });
 
+  const googleMutation = useMutation({
+    mutationFn: () => signInWithGoogle(),
+    onMutate: () => {
+      setIsRedirectingGoogle(true);
+    },
+    onError: () => {
+      setIsRedirectingGoogle(false);
+    },
+  });
+
   const activeError = localError
     ? new Error(localError)
-    : mode === 'login'
-      ? loginMutation.error
-      : registerMutation.error;
-  const isSubmitting = loginMutation.isPending || registerMutation.isPending;
+    : googleMutation.error ||
+    (mode === 'login' ? loginMutation.error : registerMutation.error);
+  const isFormSubmitting = loginMutation.isPending || registerMutation.isPending;
+  const isGoogleBusy = googleMutation.isPending || isRedirectingGoogle;
+  const isAnyBusy = isFormSubmitting || isGoogleBusy;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,14 +205,53 @@ export default function LoginPage() {
 
         <button
           type="submit"
-          disabled={isSubmitting}
+          disabled={isAnyBusy}
           className="mt-2 w-full cursor-pointer rounded-md bg-dc-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-dc-brand-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
         >
-          {isSubmitting
+          {isFormSubmitting
             ? 'กำลังดำเนินการ...'
             : mode === 'login'
               ? 'เข้าสู่ระบบ'
               : 'สร้างบัญชีและเข้าสู่ระบบ'}
+        </button>
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-1 border-t border-dc-border" />
+          <span className="px-3 text-[11px] font-medium text-dc-faint">หรือ</span>
+          <div className="flex-1 border-t border-dc-border" />
+        </div>
+
+        <button
+          type="button"
+          disabled={isAnyBusy}
+          onClick={() => {
+            if (isAnyBusy) return;
+            setLocalError(null);
+            googleMutation.mutate();
+          }}
+          className="flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-md border border-dc-border bg-dc-sidebar px-4 py-2.5 text-sm font-semibold text-dc-primary transition-colors hover:bg-dc-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
+        >
+          <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+            <path
+              fill="#4A90E2"
+              d="M12 10.2v3.9h5.5c-.24 1.26-.96 2.33-2.04 3.04l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.19-2.02H12Z"
+            />
+            <path
+              fill="#34A853"
+              d="M12 22c2.75 0 5.06-.91 6.75-2.47l-3.3-2.56c-.91.61-2.08.98-3.45.98-2.65 0-4.9-1.79-5.7-4.2H2.89v2.64A10 10 0 0 0 12 22Z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M6.3 13.75A5.99 5.99 0 0 1 5.98 12c0-.61.11-1.2.32-1.75V7.61H2.89A10 10 0 0 0 2 12c0 1.61.39 3.14 1.09 4.39l3.21-2.64Z"
+            />
+            <path
+              fill="#EA4335"
+              d="M12 6.05c1.5 0 2.84.52 3.9 1.53l2.92-2.92C17.05 2.99 14.74 2 12 2A10 10 0 0 0 2.89 7.61l3.41 2.64c.8-2.41 3.05-4.2 5.7-4.2Z"
+            />
+          </svg>
+          <span>
+            {isGoogleBusy ? 'กำลังเชื่อมต่อไป Google...' : 'ดำเนินการต่อด้วย Google'}
+          </span>
         </button>
 
         <div className="pt-1 text-xs text-dc-muted">

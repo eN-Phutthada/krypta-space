@@ -49,10 +49,6 @@ export const User = sequelize.define(
       type: DataTypes.TEXT,
       allowNull: true,
     },
-    avatar_filename: {
-      type: DataTypes.TEXT,
-      allowNull: true,
-    },
     created_date: {
       type: DataTypes.DATE,
       allowNull: false,
@@ -91,6 +87,11 @@ export const User = sequelize.define(
       allowNull: true,
       defaultValue: true,
     },
+    is_krypta_admin: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
   },
   {
     schema: DB_SCHEMA.AUTH,
@@ -114,7 +115,6 @@ export const USER_SAFE_ATTRIBUTES = [
   'email',
   'emailVerified',
   'image',
-  'avatar_filename',
   'created_date',
   'created_by',
   'updated_date',
@@ -123,6 +123,7 @@ export const USER_SAFE_ATTRIBUTES = [
   'status_modifier_by',
   'status',
   'visible_flags',
+  'is_krypta_admin',
 ];
 
 User.prototype.toSafeJSON = function toSafeJSON() {
@@ -134,7 +135,7 @@ User.prototype.toSafeJSON = function toSafeJSON() {
     username_changed_at: this.username_changed_at ?? null,
     email: this.email,
     emailVerified: this.emailVerified,
-    avatar_url: this.avatar_filename ? `/api/users/${this.user_id}/avatar` : this.image ?? null,
+    avatar_url: this.image ?? null,
     created_date: this.created_date,
     created_by: this.created_by,
     updated_date: this.updated_date,
@@ -143,5 +144,6 @@ User.prototype.toSafeJSON = function toSafeJSON() {
     status_modifier_by: this.status_modifier_by,
     status: this.status ?? STATUS_FLAG.ACTIVE,
     visible_flags: this.visible_flags ?? true,
+    is_krypta_admin: Boolean(this.is_krypta_admin),
   };
 };

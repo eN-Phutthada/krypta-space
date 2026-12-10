@@ -12,6 +12,8 @@ export const queryKeys = {
   servers: ['servers', 'list'] as const,
   serverDetail: (serverId: string) => ['servers', 'detail', serverId] as const,
   serverInvites: (serverId: string) => ['servers', 'invites', serverId] as const,
+  serverBans: (serverId: string) => ['servers', 'bans', serverId] as const,
+  serverAuditLogs: (serverId: string) => ['servers', 'audit-logs', serverId] as const,
   invitePreview: (code: string) => ['servers', 'invite-preview', code] as const,
   userDetail: (userId: string, includeHidden = false) => ['users', 'detail', userId, includeHidden] as const,
 };

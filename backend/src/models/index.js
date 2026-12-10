@@ -8,6 +8,11 @@ import { MessageReaction } from './message-reaction.model.js';
 import { ServerModel } from './server.model.js';
 import { ServerMember } from './server-member.model.js';
 import { ServerInvite } from './server-invite.model.js';
+import { ServerCategory } from './server-category.model.js';
+import { ServerRole } from './server-role.model.js';
+import { ServerMemberRole } from './server-member-role.model.js';
+import { ServerBan } from './server-ban.model.js';
+import { ServerAuditLog } from './server-audit-log.model.js';
 
 // User <-> RoomMember
 User.hasMany(RoomMember, {
@@ -194,6 +199,84 @@ ServerInvite.belongsTo(ServerModel, {
   targetKey: 'server_id',
 });
 
+// Server <-> ServerCategory
+ServerModel.hasMany(ServerCategory, {
+  as: 'categories',
+  foreignKey: 'server_id',
+  sourceKey: 'server_id',
+  onDelete: 'CASCADE',
+});
+ServerCategory.belongsTo(ServerModel, {
+  as: 'server',
+  foreignKey: 'server_id',
+  targetKey: 'server_id',
+});
+
+// ServerCategory <-> Room (Channels)
+ServerCategory.hasMany(Room, {
+  as: 'channels',
+  foreignKey: 'category_id',
+  sourceKey: 'category_id',
+  onDelete: 'SET NULL',
+});
+Room.belongsTo(ServerCategory, {
+  as: 'category',
+  foreignKey: 'category_id',
+  targetKey: 'category_id',
+});
+
+// Server <-> ServerRole
+ServerModel.hasMany(ServerRole, {
+  as: 'roles',
+  foreignKey: 'server_id',
+  sourceKey: 'server_id',
+  onDelete: 'CASCADE',
+});
+ServerRole.belongsTo(ServerModel, {
+  as: 'server',
+  foreignKey: 'server_id',
+  targetKey: 'server_id',
+});
+
+// ServerRole <-> ServerMemberRole
+ServerRole.hasMany(ServerMemberRole, {
+  as: 'memberAssignments',
+  foreignKey: 'role_id',
+  sourceKey: 'role_id',
+  onDelete: 'CASCADE',
+});
+ServerMemberRole.belongsTo(ServerRole, {
+  as: 'role',
+  foreignKey: 'role_id',
+  targetKey: 'role_id',
+});
+
+// Server <-> ServerBan
+ServerModel.hasMany(ServerBan, {
+  as: 'bans',
+  foreignKey: 'server_id',
+  sourceKey: 'server_id',
+  onDelete: 'CASCADE',
+});
+ServerBan.belongsTo(ServerModel, {
+  as: 'server',
+  foreignKey: 'server_id',
+  targetKey: 'server_id',
+});
+
+// Server <-> ServerAuditLog
+ServerModel.hasMany(ServerAuditLog, {
+  as: 'auditLogs',
+  foreignKey: 'server_id',
+  sourceKey: 'server_id',
+  onDelete: 'CASCADE',
+});
+ServerAuditLog.belongsTo(ServerModel, {
+  as: 'server',
+  foreignKey: 'server_id',
+  targetKey: 'server_id',
+});
+
 export {
   sequelize,
   User,
@@ -205,4 +288,9 @@ export {
   ServerModel,
   ServerMember,
   ServerInvite,
+  ServerCategory,
+  ServerRole,
+  ServerMemberRole,
+  ServerBan,
+  ServerAuditLog,
 };

@@ -1,19 +1,23 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  FolderPlus,
   Hash,
   Plus,
   RefreshCw,
   Settings,
+  Shield,
   UserPlus,
+  Users,
   Volume2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
-import type { ChannelType, Room, ServerDetail } from '@/types/api';
+import type { ChannelType, PermissionKey, Room, ServerDetail } from '@/types/api';
 import { ErrorBanner, Skeleton } from '@/components/ui';
 import { UserPanel } from '@/components/user-panel';
 import type { SocketState } from './types';
@@ -27,8 +31,8 @@ interface ChannelSidebarProps {
   error: unknown;
   socketState: SocketState;
   onSelectChannel: (roomId: string) => void;
-  onOpenCreateChannel: (defaultType: ChannelType) => void;
-  onOpenServerSettings: (initialTab?: 'general' | 'invites' | 'members') => void;
+  onOpenCreateChannel: (defaultType: ChannelType, categoryId?: string | null) => void;
+  onOpenServerSettings: (initialTab?: 'general' | 'roles' | 'invites' | 'members') => void;
   onRetry: () => void;
   onReconnectSocket: () => void;
 }
@@ -47,11 +51,35 @@ export function ChannelSidebar({
   onRetry,
   onReconnectSocket,
 }: ChannelSidebarProps) {
+  const [collapsedCategories, setCollapsedCategories] = useState<Set<string>>(() => new Set());
   const [textExpanded, setTextExpanded] = useState(true);
   const [voiceExpanded, setVoiceExpanded] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
-  const canManage =
-    serverDetail?.my_role === 'OWNER' || serverDetail?.my_role === 'ADMIN';
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [serverDetail?.server_id]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleClickOutside);
+    return () => window.removeEventListener('mousedown', handleClickOutside);
+  }, [menuOpen]);
+
+  const myPermissions = new Set<PermissionKey>(serverDetail?.my_permissions ?? []);
+  const hasPerm = (perm: PermissionKey) =>
+    serverDetail?.my_role === 'OWNER' ||
+    myPermissions.has('ADMINISTRATOR') ||
+    myPermissions.has(perm);
+  const canManage = hasPerm('MANAGE_CHANNELS');
+  const canCreateInvites = hasPerm('CREATE_INVITES');
+  const canManageRoles = hasPerm('MANAGE_ROLES');
 
   const unreadMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -63,21 +91,35 @@ export function ChannelSidebar({
     return map;
   }, [rooms]);
 
-  const textChannels = useMemo(
-    () =>
-      (serverDetail?.channels ?? []).filter(
-        (ch) => (ch.channel_type ?? 'TEXT') === 'TEXT'
-      ),
-    [serverDetail?.channels]
+  const categories = serverDetail?.categories ?? [];
+  const allChannels = serverDetail?.channels ?? [];
+
+  const uncategorizedChannels = useMemo(
+    () => allChannels.filter((ch) => !ch.category_id),
+    [allChannels]
   );
 
-  const voiceChannels = useMemo(
-    () =>
-      (serverDetail?.channels ?? []).filter(
-        (ch) => ch.channel_type === 'VOICE'
-      ),
-    [serverDetail?.channels]
+  const uncategorizedText = useMemo(
+    () => uncategorizedChannels.filter((ch) => (ch.channel_type ?? 'TEXT') === 'TEXT'),
+    [uncategorizedChannels]
   );
+
+  const uncategorizedVoice = useMemo(
+    () => uncategorizedChannels.filter((ch) => ch.channel_type === 'VOICE'),
+    [uncategorizedChannels]
+  );
+
+  const toggleCategory = (categoryId: string) => {
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(categoryId)) {
+        next.delete(categoryId);
+      } else {
+        next.add(categoryId);
+      }
+      return next;
+    });
+  };
 
   const renderChannelItem = (channel: Room) => {
     const active = channel.room_id === selectedRoomId;
@@ -139,35 +181,115 @@ export function ChannelSidebar({
       aria-label="ช่องในเซิร์ฟเวอร์"
       className="flex h-full w-full flex-col border-r border-dc-border-strong/60 bg-dc-sidebar md:w-60 md:shrink-0"
     >
-      {/* Server Header */}
-      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-dc-border-strong/60 px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="truncate text-sm font-bold tracking-tight text-dc-primary">
+      {/* Server Header (Discord Dropdown Style) */}
+      <div ref={menuRef} className="relative shrink-0">
+        <button
+          type="button"
+          onClick={() => setMenuOpen((prev) => !prev)}
+          aria-expanded={menuOpen}
+          className="flex h-12 w-full cursor-pointer items-center justify-between gap-2 border-b border-dc-border-strong/60 px-4 text-left transition-colors hover:bg-dc-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-dc-brand/60"
+        >
+          <h1 className="min-w-0 flex-1 truncate text-sm font-bold tracking-tight text-dc-primary">
             {serverDetail?.name ?? 'กำลังโหลด...'}
           </h1>
-        </div>
+          {menuOpen ? (
+            <X className="h-4 w-4 shrink-0 text-dc-muted" strokeWidth={2} />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-dc-muted" strokeWidth={2} />
+          )}
+        </button>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onOpenServerSettings('invites')}
-            aria-label="เชิญเพื่อนเข้าเซิร์ฟเวอร์"
-            title="เชิญเพื่อนเข้าเซิร์ฟเวอร์"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-dc-muted transition-colors hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
+        {menuOpen ? (
+          <div
+            role="menu"
+            className="absolute left-2.5 right-2.5 top-[52px] z-30 rounded-md border border-dc-border-strong bg-dc-floating p-1.5 shadow-xl"
           >
-            <UserPlus className="h-4 w-4" strokeWidth={2} />
-          </button>
+            {canCreateInvites ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenServerSettings('invites');
+                }}
+                className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-brand hover:bg-dc-brand hover:text-white"
+              >
+                <span>เชิญเพื่อน</span>
+                <UserPlus className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
 
-          <button
-            type="button"
-            onClick={() => onOpenServerSettings('general')}
-            aria-label="ตั้งค่าเซิร์ฟเวอร์"
-            title="ตั้งค่าเซิร์ฟเวอร์"
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-dc-muted transition-colors hover:bg-dc-hover hover:text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
-          >
-            <Settings className="h-4 w-4" strokeWidth={2} />
-          </button>
-        </div>
+            {canManage ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenCreateChannel('TEXT', null);
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+                >
+                  <span>สร้างช่องใหม่</span>
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenServerSettings('general');
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+                >
+                  <span>สร้าง / จัดการหมวดหมู่</span>
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : null}
+
+            <div className="my-1 border-t border-dc-border" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenServerSettings('roles');
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+            >
+              <span>{canManageRoles ? 'จัดการยศ & สิทธิ์' : 'ดูยศ & สิทธิ์'}</span>
+              <Shield className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenServerSettings('members');
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+            >
+              <span>จัดการสมาชิก</span>
+              <Users className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenServerSettings('general');
+              }}
+              className="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-xs font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary"
+            >
+              <span>ตั้งค่าเซิร์ฟเวอร์</span>
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Channels List */}
@@ -188,42 +310,44 @@ export function ChannelSidebar({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Text Channels */}
-            <div>
-              <div className="mb-1 flex items-center justify-between px-1">
-                <button
-                  type="button"
-                  onClick={() => setTextExpanded((p) => !p)}
-                  className="flex cursor-pointer items-center gap-1 text-[11px] font-bold tracking-wider text-dc-muted uppercase hover:text-dc-primary"
-                >
-                  {textExpanded ? (
-                    <ChevronDown className="h-3 w-3" />
-                  ) : (
-                    <ChevronRight className="h-3 w-3" />
-                  )}
-                  <span>ช่องข้อความ ({textChannels.length})</span>
-                </button>
-                {canManage ? (
+            {/* Uncategorized Text Channels */}
+            {uncategorizedText.length > 0 || (categories.length === 0 && canManage) ? (
+              <div>
+                <div className="mb-1 flex items-center justify-between px-1">
                   <button
                     type="button"
-                    onClick={() => onOpenCreateChannel('TEXT')}
-                    aria-label="สร้างช่องข้อความ"
-                    title="สร้างช่องข้อความ"
-                    className="cursor-pointer rounded p-0.5 text-dc-muted hover:text-dc-primary"
+                    onClick={() => setTextExpanded((p) => !p)}
+                    className="flex cursor-pointer items-center gap-1 text-[11px] font-bold tracking-wider text-dc-muted uppercase hover:text-dc-primary"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    {textExpanded ? (
+                      <ChevronDown className="h-3 w-3" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" />
+                    )}
+                    <span>ช่องข้อความ ({uncategorizedText.length})</span>
                   </button>
+                  {canManage ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCreateChannel('TEXT', null)}
+                      aria-label="สร้างช่องข้อความ"
+                      title="สร้างช่องข้อความ"
+                      className="cursor-pointer rounded p-0.5 text-dc-muted hover:text-dc-primary"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+                {textExpanded ? (
+                  <div className="space-y-0.5">
+                    {uncategorizedText.map(renderChannelItem)}
+                  </div>
                 ) : null}
               </div>
-              {textExpanded ? (
-                <div className="space-y-0.5">
-                  {textChannels.map(renderChannelItem)}
-                </div>
-              ) : null}
-            </div>
+            ) : null}
 
-            {/* Voice Channels */}
-            {voiceChannels.length > 0 || canManage ? (
+            {/* Uncategorized Voice Channels */}
+            {uncategorizedVoice.length > 0 || (categories.length === 0 && canManage) ? (
               <div>
                 <div className="mb-1 flex items-center justify-between px-1">
                   <button
@@ -236,12 +360,12 @@ export function ChannelSidebar({
                     ) : (
                       <ChevronRight className="h-3 w-3" />
                     )}
-                    <span>ช่องเสียง ({voiceChannels.length})</span>
+                    <span>ช่องเสียง ({uncategorizedVoice.length})</span>
                   </button>
                   {canManage ? (
                     <button
                       type="button"
-                      onClick={() => onOpenCreateChannel('VOICE')}
+                      onClick={() => onOpenCreateChannel('VOICE', null)}
                       aria-label="สร้างช่องเสียง"
                       title="สร้างช่องเสียง"
                       className="cursor-pointer rounded p-0.5 text-dc-muted hover:text-dc-primary"
@@ -252,8 +376,8 @@ export function ChannelSidebar({
                 </div>
                 {voiceExpanded ? (
                   <div className="space-y-0.5">
-                    {voiceChannels.length > 0 ? (
-                      voiceChannels.map(renderChannelItem)
+                    {uncategorizedVoice.length > 0 ? (
+                      uncategorizedVoice.map(renderChannelItem)
                     ) : (
                       <p className="px-2 py-1 text-[11px] text-dc-faint">
                         ยังไม่มีช่องเสียง
@@ -263,6 +387,55 @@ export function ChannelSidebar({
                 ) : null}
               </div>
             ) : null}
+
+            {/* Custom Categories */}
+            {categories.map((cat) => {
+              const catChannels = allChannels.filter(
+                (ch) => ch.category_id === cat.category_id
+              );
+              const isCollapsed = collapsedCategories.has(cat.category_id);
+
+              return (
+                <div key={cat.category_id}>
+                  <div className="mb-1 flex items-center justify-between px-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleCategory(cat.category_id)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-[11px] font-bold tracking-wider text-dc-muted uppercase hover:text-dc-primary"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      )}
+                      <span className="truncate">{cat.name}</span>
+                    </button>
+                    {canManage ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCreateChannel('TEXT', cat.category_id)}
+                        aria-label={`สร้างช่องใน ${cat.name}`}
+                        title={`สร้างช่องใน ${cat.name}`}
+                        className="shrink-0 cursor-pointer rounded p-0.5 text-dc-muted hover:text-dc-primary"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+                  {!isCollapsed ? (
+                    <div className="space-y-0.5">
+                      {catChannels.length > 0 ? (
+                        catChannels.map(renderChannelItem)
+                      ) : (
+                        <p className="px-2 py-1 text-[11px] text-dc-faint">
+                          ยังไม่มีช่องในหมวดหมู่นี้
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

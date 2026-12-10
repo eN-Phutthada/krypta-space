@@ -27,6 +27,7 @@ interface MessageComposerProps {
   error: unknown;
   isSending: boolean;
   disabled?: boolean;
+  disabledPlaceholder?: string;
   onChange: (value: string) => void;
   onCancelReply: () => void;
   onFilesSelected: (files: FileList | File[]) => void;
@@ -48,6 +49,7 @@ export function MessageComposer({
   error,
   isSending,
   disabled = false,
+  disabledPlaceholder,
   onChange,
   onCancelReply,
   onFilesSelected,
@@ -117,11 +119,13 @@ export function MessageComposer({
         : `${typingLabels.slice(0, 2).join(', ')} และอีก ${typingLabels.length - 2} คน`
       : '';
 
-  const placeholder = roomName
-    ? isGroup
-      ? `ส่งข้อความไปยัง #${roomName}`
-      : `ส่งข้อความถึง @${roomName}`
-    : 'พิมพ์ข้อความ...';
+  const placeholder = disabled
+    ? disabledPlaceholder || 'คุณไม่มีสิทธิ์ส่งข้อความในช่องนี้'
+    : roomName
+      ? isGroup
+        ? `ส่งข้อความไปยัง #${roomName}`
+        : `ส่งข้อความถึง @${roomName}`
+      : 'พิมพ์ข้อความ...';
 
   const hasTopTray = Boolean(replyingTo) || pendingAttachments.length > 0;
   const replyPreviewText = replyingTo

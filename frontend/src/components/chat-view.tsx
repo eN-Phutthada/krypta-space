@@ -16,13 +16,17 @@ import {
 import {
   API_BASE_URL,
   addRoomMembers,
+  createCategory,
   createChannel,
   createRoom,
   createServer,
+  createServerRole,
+  deleteCategory,
   deleteChannel,
   deleteChatMessage,
   deleteRoom,
   deleteServer,
+  deleteServerRole,
   editChatMessage,
   fetchMessages,
   fetchPresence,
@@ -37,13 +41,16 @@ import {
   removeRoomMember,
   sendChatMessage,
   toggleMessageReaction,
+  updateCategory,
   updateChannel,
+  updateMemberRoles,
   updateRoomName,
   updateServerMemberRole,
   updateServerName,
+  updateServerRole,
   uploadAttachment,
 } from '@/lib/api';
-import { getUserDisplayName } from '@/lib/format';
+import { formatDateTime, getUserDisplayName } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import { useAuth } from '@/providers/auth-provider';
 import type {
@@ -52,6 +59,7 @@ import type {
   ChatMessage,
   MessageReactionPayload,
   MessagesResponse,
+  PermissionKey,
   Room,
   SendMessageRequest,
   Server,
@@ -68,6 +76,11 @@ import {
   JoinInviteModal,
   ServerSettingsModal,
 } from '@/components/chat/server-modals';
+import { UserProfileModal } from '@/components/chat/user-profile-modal';
+import {
+  MemberContextMenu,
+  type ContextMenuState,
+} from '@/components/chat/member-context-menu';
 import { MessageList } from '@/components/chat/message-list';
 import { MessageComposer } from '@/components/chat/message-composer';
 import { RoomDetailsPanel } from '@/components/chat/room-details-panel';
@@ -108,8 +121,13 @@ export function ChatView() {
   const [showJoinInvite, setShowJoinInvite] = useState(false);
   const [showCreateChannel, setShowCreateChannel] = useState(false);
   const [createChannelDefaultType, setCreateChannelDefaultType] = useState<ChannelType>('TEXT');
+  const [createChannelDefaultCategoryId, setCreateChannelDefaultCategoryId] = useState<string | null>(null);
   const [showServerSettings, setShowServerSettings] = useState(false);
-  const [serverSettingsTab, setServerSettingsTab] = useState<'general' | 'invites' | 'members'>('general');
+  const [serverSettingsTab, setServerSettingsTab] = useState<
+    'general' | 'roles' | 'invites' | 'members' | 'bans' | 'audit'
+  >('general');
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [showRoomPanel, setShowRoomPanel] = useState(false);
   const [roomNotices, setRoomNotices] = useState<Record<string, RoomNotice[]>>({});
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
@@ -210,6 +228,11 @@ export function ChatView() {
         mergeUser(m.user);
       }
     }
+    for (const m of serverDetailQuery.data?.data?.members ?? []) {
+      if (m.user) {
+        mergeUser(m.user);
+      }
+    }
     if (currentUser) {
       names.set(currentUser.user_id, getUserDisplayName(currentUser));
       avatars.set(currentUser.user_id, {
@@ -218,7 +241,7 @@ export function ChatView() {
       });
     }
     return { userNameMap: names, userAvatarMap: avatars };
-  }, [directoryQuery.data, roomDetailQuery.data, currentUser]);
+  }, [directoryQuery.data, roomDetailQuery.data, serverDetailQuery.data, currentUser]);
 
   userNameMapRef.current = userNameMap;
 
@@ -395,6 +418,30 @@ export function ChatView() {
 
     socket.on('server:member_role_updated', ({ server_id }: { server_id: string }) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.servers });
+      if (server_id) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(server_id) });
+      }
+    });
+
+    socket.on('server:category_updated', ({ server_id }: { server_id: string }) => {
+      if (server_id) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(server_id) });
+      }
+    });
+
+    socket.on('server:roles_updated', ({ server_id }: { server_id: string }) => {
+      if (server_id) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(server_id) });
+      }
+    });
+
+    socket.on('server:member_roles_updated', ({ server_id }: { server_id: string }) => {
+      if (server_id) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(server_id) });
+      }
+    });
+
+    socket.on('server:member_timeout_updated', ({ server_id }: { server_id: string }) => {
       if (server_id) {
         queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(server_id) });
       }
@@ -807,8 +854,11 @@ export function ChatView() {
   });
 
   const createChannelMutation = useMutation({
-    mutationFn: (payload: { name: string; channel_type: ChannelType }) =>
-      createChannel(token!, selectedServerId!, payload),
+    mutationFn: (payload: {
+      name: string;
+      channel_type: ChannelType;
+      category_id?: string | null;
+    }) => createChannel(token!, selectedServerId!, payload),
     onSuccess: (res) => {
       setShowCreateChannel(false);
       if (selectedServerId) {
@@ -1153,10 +1203,30 @@ export function ChatView() {
   const dmRooms = useMemo(() => rooms.filter((r) => !r.server_id), [rooms]);
   const servers = serversQuery.data?.data ?? [];
   const activeServerDetail = serverDetailQuery.data?.data ?? null;
+  const activeServerPermSet = useMemo(
+    () => new Set<PermissionKey>(activeServerDetail?.my_permissions ?? []),
+    [activeServerDetail?.my_permissions]
+  );
+  const hasServerPerm = (perm: PermissionKey) =>
+    !activeServerDetail ||
+    activeServerDetail.my_role === 'OWNER' ||
+    activeServerPermSet.has('ADMINISTRATOR') ||
+    activeServerPermSet.has(perm);
+
   const activeRoom =
     rooms.find((r) => r.room_id === selectedRoomId) ??
     activeServerDetail?.channels.find((c) => c.room_id === selectedRoomId) ??
     null;
+  const isServerRoom = Boolean(activeRoom?.server_id);
+  const isTimedOutInServer = Boolean(
+    isServerRoom &&
+      activeServerDetail?.my_timeout_until &&
+      new Date(activeServerDetail.my_timeout_until) > new Date()
+  );
+  const canSendMessages = isServerRoom
+    ? hasServerPerm('SEND_MESSAGES') && !isTimedOutInServer
+    : true;
+  const canManageMessages = isServerRoom ? hasServerPerm('MANAGE_MESSAGES') : false;
   const activeRoomDisplayName = activeRoom
     ? activeRoom.name || 'ห้องสนทนา'
     : '';
@@ -1229,9 +1299,10 @@ export function ChatView() {
             error={serverDetailQuery.error}
             socketState={socketState}
             onSelectChannel={handleSelectRoom}
-            onOpenCreateChannel={(defaultType) => {
+            onOpenCreateChannel={(defaultType, categoryId = null) => {
               createChannelMutation.reset();
               setCreateChannelDefaultType(defaultType);
+              setCreateChannelDefaultCategoryId(categoryId);
               setShowCreateChannel(true);
             }}
             onOpenServerSettings={(initialTab = 'general') => {
@@ -1395,6 +1466,8 @@ export function ChatView() {
               isLoadingOlder={isLoadingOlder}
               isEditingPending={editMessageMutation.isPending}
               isDeletingPending={deleteMessageMutation.isPending}
+              canManageMessages={canManageMessages}
+              serverOwnerId={activeServerDetail?.owner_id ?? null}
               onLoadOlder={handleLoadOlderMessages}
               onRetry={() => messagesQuery.refetch()}
               onReplyMessage={(msg) => setReplyingTo(msg)}
@@ -1411,6 +1484,10 @@ export function ChatView() {
                 editMessageMutation.reset();
                 deleteMessageMutation.reset();
               }}
+              onSelectUser={(uid) => setProfileUserId(uid)}
+              onContextMenuUser={(uid, e) =>
+                setContextMenu({ userId: uid, x: e.clientX, y: e.clientY })
+              }
             />
 
             {/* Sticky Discord Composer */}
@@ -1428,6 +1505,12 @@ export function ChatView() {
               pendingAttachments={pendingAttachments}
               error={composerError}
               isSending={restSendMutation.isPending}
+              disabled={!canSendMessages}
+              disabledPlaceholder={
+                isTimedOutInServer && activeServerDetail?.my_timeout_until
+                  ? `คุณถูก Timeout ไม่สามารถส่งข้อความได้จนถึง ${formatDateTime(activeServerDetail.my_timeout_until)}`
+                  : undefined
+              }
               onChange={handleTyping}
               onCancelReply={() => setReplyingTo(null)}
               onFilesSelected={handleFilesSelected}
@@ -1460,6 +1543,12 @@ export function ChatView() {
           onAddMembers={(ids) => addMembersMutation.mutate(ids)}
           onRemoveMember={(userId) => removeMemberMutation.mutate(userId)}
           onDeleteRoom={() => deleteRoomMutation.mutate()}
+          serverMembers={activeServerDetail?.members}
+          serverRoles={activeServerDetail?.roles}
+          onSelectUser={(uid) => setProfileUserId(uid)}
+          onContextMenuUser={(uid, e) =>
+            setContextMenu({ userId: uid, x: e.clientX, y: e.clientY })
+          }
         />
       ) : null}
 
@@ -1488,6 +1577,8 @@ export function ChatView() {
       <CreateChannelModal
         open={showCreateChannel}
         defaultType={createChannelDefaultType}
+        defaultCategoryId={createChannelDefaultCategoryId}
+        categories={activeServerDetail?.categories ?? []}
         isPending={createChannelMutation.isPending}
         error={createChannelMutation.error}
         onClose={() => setShowCreateChannel(false)}
@@ -1547,6 +1638,47 @@ export function ChatView() {
           queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
           queryClient.invalidateQueries({ queryKey: queryKeys.rooms });
         }}
+        onMoveChannelCategory={async (roomId, categoryId) => {
+          if (!selectedServerId || !token) return;
+          await updateChannel(token, selectedServerId, roomId, { category_id: categoryId });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+          queryClient.invalidateQueries({ queryKey: queryKeys.rooms });
+        }}
+        onCreateCategory={async (name) => {
+          if (!selectedServerId || !token) return;
+          await createCategory(token, selectedServerId, { name });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onRenameCategory={async (categoryId, name) => {
+          if (!selectedServerId || !token) return;
+          await updateCategory(token, selectedServerId, categoryId, { name });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onDeleteCategory={async (categoryId) => {
+          if (!selectedServerId || !token) return;
+          await deleteCategory(token, selectedServerId, categoryId);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onCreateRole={async (payload) => {
+          if (!selectedServerId || !token) return;
+          await createServerRole(token, selectedServerId, payload);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onUpdateRole={async (roleId, payload) => {
+          if (!selectedServerId || !token) return;
+          await updateServerRole(token, selectedServerId, roleId, payload);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onDeleteRole={async (roleId) => {
+          if (!selectedServerId || !token) return;
+          await deleteServerRole(token, selectedServerId, roleId);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onUpdateMemberRoles={async (userId, roleIds) => {
+          if (!selectedServerId || !token) return;
+          await updateMemberRoles(token, selectedServerId, userId, { role_ids: roleIds });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
         onDeleteChannel={async (roomId) => {
           if (!selectedServerId || !token) return;
           await deleteChannel(token, selectedServerId, roomId);
@@ -1565,6 +1697,95 @@ export function ChatView() {
           if (!selectedServerId || !token) return;
           await updateServerMemberRole(token, selectedServerId, userId, { role });
           queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+      />
+
+      {/* User Profile Modal */}
+      <UserProfileModal
+        userId={profileUserId}
+        token={token}
+        currentUserId={currentUser?.user_id ?? null}
+        initialUser={
+          profileUserId
+            ? (directoryQuery.data?.data ?? []).find((u) => u.user_id === profileUserId) ??
+              roomDetailQuery.data?.data?.members.find((m) => m.user_id === profileUserId)?.user ??
+              activeServerDetail?.members.find((m) => m.user_id === profileUserId)?.user ??
+              null
+            : null
+        }
+        isOnline={
+          profileUserId
+            ? profileUserId === currentUser?.user_id || onlineUserIds.has(profileUserId)
+            : false
+        }
+        serverMember={
+          profileUserId && isServerRoom
+            ? activeServerDetail?.members.find((m) => m.user_id === profileUserId) ?? null
+            : null
+        }
+        serverRoles={isServerRoom ? activeServerDetail?.roles ?? [] : []}
+        onClose={() => setProfileUserId(null)}
+        onStartDm={async (targetUserId) => {
+          if (!token) return;
+          const res = await createRoom(token, {
+            is_group: false,
+            member_ids: [targetUserId],
+          });
+          queryClient.invalidateQueries({ queryKey: queryKeys.rooms });
+          setSelectedServerId(null);
+          setSelectedRoomId(res.data.room_id);
+          setMobileShowChat(true);
+          socketRef.current?.emit('room:join', { roomId: res.data.room_id });
+        }}
+      />
+
+      {/* Discord-style Right-Click Member Context Menu */}
+      <MemberContextMenu
+        menu={contextMenu}
+        currentUserId={currentUser?.user_id ?? null}
+        displayName={
+          contextMenu ? userNameMap.get(contextMenu.userId) || 'ผู้ใช้' : ''
+        }
+        serverMember={
+          contextMenu && isServerRoom
+            ? activeServerDetail?.members.find((m) => m.user_id === contextMenu.userId) ?? null
+            : null
+        }
+        serverRoles={isServerRoom ? activeServerDetail?.roles ?? [] : []}
+        isServerOwner={Boolean(isServerRoom && activeServerDetail?.my_role === 'OWNER')}
+        canManageRoles={Boolean(isServerRoom && hasServerPerm('MANAGE_ROLES'))}
+        canKickMember={Boolean(isServerRoom && hasServerPerm('KICK_MEMBERS'))}
+        onClose={() => setContextMenu(null)}
+        onViewProfile={(uid) => setProfileUserId(uid)}
+        onStartDm={async (targetUserId) => {
+          if (!token) return;
+          const res = await createRoom(token, {
+            is_group: false,
+            member_ids: [targetUserId],
+          });
+          queryClient.invalidateQueries({ queryKey: queryKeys.rooms });
+          setSelectedServerId(null);
+          setSelectedRoomId(res.data.room_id);
+          setMobileShowChat(true);
+          socketRef.current?.emit('room:join', { roomId: res.data.room_id });
+        }}
+        onUpdateMemberRoles={async (userId, roleIds) => {
+          if (!selectedServerId || !token) return;
+          await updateMemberRoles(token, selectedServerId, userId, { role_ids: roleIds });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onUpdateMemberRole={async (userId, role) => {
+          if (!selectedServerId || !token) return;
+          await updateServerMemberRole(token, selectedServerId, userId, { role });
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+        }}
+        onKickMember={async (userId) => {
+          if (!selectedServerId || !token) return;
+          await kickServerMember(token, selectedServerId, userId);
+          queryClient.invalidateQueries({ queryKey: queryKeys.serverDetail(selectedServerId) });
+          if (selectedRoomId) {
+            queryClient.invalidateQueries({ queryKey: queryKeys.roomDetail(selectedRoomId) });
+          }
         }}
       />
     </div>

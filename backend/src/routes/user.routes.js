@@ -13,7 +13,7 @@ import {
   getUserAvatar,
   deleteUserAvatar,
 } from '../controllers/user.controller.js';
-import { requireAuth } from '../middlewares/auth.js';
+import { requireAuth, requireKryptaAdmin } from '../middlewares/auth.js';
 import { uploadAvatar } from '../middlewares/upload.js';
 import { validate } from '../middlewares/validate.js';
 import {
@@ -63,16 +63,19 @@ userRouter.patch('/:id',
 );
 userRouter.delete(
   '/:id',
+  requireKryptaAdmin,
   validate({ params: userIdParamsSchema, query: deleteUserQuerySchema, body: deleteUserBodySchema }),
   deleteUser
 );
 userRouter.patch(
   '/:id/restore',
+  requireKryptaAdmin,
   validate({ params: userIdParamsSchema, body: restoreUserBodySchema }),
   restoreUser
 );
 userRouter.patch(
   '/:id/status',
+  requireKryptaAdmin,
   validate({ params: userIdParamsSchema, body: updateUserStatusBodySchema }),
   updateUserStatus
 );

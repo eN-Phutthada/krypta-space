@@ -25,6 +25,7 @@ export function UsersView() {
   const queryClient = useQueryClient();
   const { token, user: currentUser, isHydrated, isLoadingUser } = useAuth();
   const isAuthenticated = Boolean(token || currentUser);
+  const isKryptaAdmin = Boolean(currentUser?.is_krypta_admin);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -63,7 +64,7 @@ export function UsersView() {
       isSearching
         ? searchUsers(token!, debouncedQuery, PAGE_SIZE, offset)
         : fetchUsers(token!, listParams),
-    enabled: isHydrated && isAuthenticated,
+    enabled: isHydrated && isAuthenticated && isKryptaAdmin,
     placeholderData: (prev) => prev,
   });
 
@@ -124,6 +125,24 @@ export function UsersView() {
             className="inline-flex rounded-md bg-dc-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-dc-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
           >
             ไปหน้าเข้าสู่ระบบ
+          </Link>
+        }
+      />
+    );
+  }
+
+  if (!isKryptaAdmin) {
+    return (
+      <EmptyState
+        icon={<Lock className="h-5 w-5" strokeWidth={1.75} />}
+        title="จำกัดสิทธิ์เฉพาะผู้ดูแลระบบ Krypta"
+        description="หน้าจัดการผู้ใช้งานสามารถเข้าถึงได้เฉพาะบัญชีผู้ดูแลระบบของ Krypta เท่านั้น"
+        action={
+          <Link
+            href="/chat"
+            className="inline-flex rounded-md bg-dc-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-dc-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
+          >
+            กลับไปหน้าแชท
           </Link>
         }
       />

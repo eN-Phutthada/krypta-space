@@ -34,6 +34,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const isKryptaAdmin = Boolean(user?.is_krypta_admin);
+  const visibleRailItems = RAIL_ITEMS.filter((item) => item.href !== '/users' || isKryptaAdmin);
+  const visibleWorkspaceChannels = WORKSPACE_CHANNELS.filter(
+    (channel) => channel.href !== '/users' || isKryptaAdmin
+  );
 
   if (pathname === '/login') {
     return (
@@ -100,7 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </Link>
 
         <nav aria-label="เมนูหลัก" className="flex items-center gap-1">
-          {RAIL_ITEMS.map((item) => {
+          {visibleRailItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return (
@@ -167,7 +172,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="hidden md:sticky md:top-0 md:flex md:h-dvh md:w-[72px] md:shrink-0 md:flex-col md:items-center md:bg-dc-rail md:py-3"
         >
         <div className="flex flex-1 flex-col items-center gap-2">
-          {RAIL_ITEMS.map((item, index) => {
+          {visibleRailItems.map((item, index) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return (
@@ -252,7 +257,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               เมนูหลัก
             </p>
             <nav aria-label="เมนูพื้นที่ทำงาน" className="space-y-1">
-              {WORKSPACE_CHANNELS.map((channel) => {
+              {visibleWorkspaceChannels.map((channel) => {
                 const Icon = channel.icon;
                 const active = pathname === channel.href;
                 return (

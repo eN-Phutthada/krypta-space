@@ -2,12 +2,16 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  Ban,
   Check,
+  Clock,
   Copy,
   Crown,
   Hash,
+  History,
   Link2,
   LogOut,
+  RotateCcw,
   Shield,
   Trash2,
   UserMinus,
@@ -18,23 +22,57 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ApiError,
+  banServerMember,
   createInvite,
   fetchInvitePreview,
   fetchInvites,
+  fetchServerAuditLogs,
+  fetchServerBans,
   joinByInvite,
   revokeInvite,
+  timeoutServerMember,
+  unbanServerMember,
 } from '@/lib/api';
 import { formatDateTime, getUserDisplayName } from '@/lib/format';
 import { queryKeys } from '@/lib/query-keys';
 import type {
   ChannelType,
   InvitePreview,
+  PermissionKey,
   Room,
   Server,
+  ServerCategory,
   ServerDetail,
   ServerRole,
+  ServerRoleItem,
 } from '@/types/api';
-import { ErrorBanner, UserAvatar } from '@/components/ui';
+
+const ROLE_COLOR_PRESETS = [
+  '#5865F2',
+  '#57F287',
+  '#FEE75C',
+  '#EB459E',
+  '#ED4245',
+  '#3BA55D',
+  '#9B59B6',
+  '#E67E22',
+] as const;
+
+const PERMISSION_META: Array<{ key: PermissionKey; label: string; desc: string }> = [
+  { key: 'ADMINISTRATOR', label: 'ผู้ดูแลระบบ (Administrator)', desc: 'ได้รับสิทธิ์ทั้งหมดในเซิร์ฟเวอร์' },
+  { key: 'MANAGE_SERVER', label: 'จัดการเซิร์ฟเวอร์', desc: 'เปลี่ยนชื่อเซิร์ฟเวอร์' },
+  { key: 'MANAGE_ROLES', label: 'จัดการยศ & สิทธิ์', desc: 'สร้าง แก้ไข ลบ และมอบหมายยศ' },
+  { key: 'MANAGE_CHANNELS', label: 'จัดการช่อง & หมวดหมู่', desc: 'สร้าง แก้ไข ลบช่องและหมวดหมู่' },
+  { key: 'MANAGE_MESSAGES', label: 'จัดการข้อความ', desc: 'ลบข้อความของสมาชิกคนอื่นได้' },
+  { key: 'KICK_MEMBERS', label: 'เตะสมาชิก', desc: 'เตะสมาชิกที่มียศต่ำกว่าออก' },
+  { key: 'BAN_MEMBERS', label: 'แบนสมาชิก', desc: 'แบนและปลดแบนสมาชิกในเซิร์ฟเวอร์' },
+  { key: 'MODERATE_MEMBERS', label: 'Timeout สมาชิก', desc: 'ห้ามสมาชิกส่งข้อความชั่วคราว' },
+  { key: 'VIEW_AUDIT_LOG', label: 'ดู Audit Log', desc: 'ดูประวัติการดำเนินการของแอดมิน' },
+  { key: 'CREATE_INVITES', label: 'สร้างคำเชิญ', desc: 'สร้าง Invite Link ชวนเพื่อน' },
+  { key: 'MANAGE_INVITES', label: 'จัดการคำเชิญ', desc: 'ดูรายการและยกเลิก Invite Link' },
+  { key: 'SEND_MESSAGES', label: 'ส่งข้อความ', desc: 'พิมพ์แชทและส่งไฟล์แนบในช่อง' },
+];
+import { ErrorBanner, UserAvatar, ConfirmModal } from '@/components/ui';
 
 function extractInviteCode(input: string): string {
   const trimmed = input.trim();
@@ -54,6 +92,9 @@ function normalizeInviteError(err: unknown): unknown {
       'รูปแบบรหัสคำเชิญไม่ถูกต้อง (กรุณาใส่รหัส 4–16 ตัวอักษร หรือลิงก์ /invite/รหัส)',
       400
     );
+  }
+  if (err.status === 403 && msg.includes('banned')) {
+    return new ApiError('คุณถูกแบนจากเซิร์ฟเวอร์นี้ ไม่สามารถเข้าร่วมได้', 403);
   }
   if (err.status === 410) {
     if (msg.includes('maximum uses')) {
@@ -185,15 +226,23 @@ export function CreateServerModal({
 interface CreateChannelModalProps {
   open: boolean;
   defaultType: ChannelType;
+  defaultCategoryId?: string | null;
+  categories: ServerCategory[];
   isPending: boolean;
   error: unknown;
   onClose: () => void;
-  onSubmit: (payload: { name: string; channel_type: ChannelType }) => void;
+  onSubmit: (payload: {
+    name: string;
+    channel_type: ChannelType;
+    category_id?: string | null;
+  }) => void;
 }
 
 export function CreateChannelModal({
   open,
   defaultType,
+  defaultCategoryId = null,
+  categories,
   isPending,
   error,
   onClose,
@@ -201,13 +250,15 @@ export function CreateChannelModal({
 }: CreateChannelModalProps) {
   const [name, setName] = useState('');
   const [channelType, setChannelType] = useState<ChannelType>(defaultType);
+  const [categoryId, setCategoryId] = useState<string>(defaultCategoryId ?? '');
 
   useEffect(() => {
     if (open) {
       setName('');
       setChannelType(defaultType);
+      setCategoryId(defaultCategoryId ?? '');
     }
-  }, [open, defaultType]);
+  }, [open, defaultType, defaultCategoryId]);
 
   if (!open) return null;
 
@@ -215,7 +266,11 @@ export function CreateChannelModal({
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    onSubmit({ name: trimmed, channel_type: channelType });
+    onSubmit({
+      name: trimmed,
+      channel_type: channelType,
+      category_id: categoryId || null,
+    });
   };
 
   return (
@@ -295,6 +350,30 @@ export function CreateChannelModal({
               autoFocus
             />
           </div>
+
+          {categories.length > 0 ? (
+            <div>
+              <label
+                htmlFor="channel-category-select"
+                className="mb-1.5 block text-xs font-bold tracking-wide text-dc-muted uppercase"
+              >
+                หมวดหมู่ (Category)
+              </label>
+              <select
+                id="channel-category-select"
+                value={categoryId}
+                onChange={(e) => setCategoryId(e.target.value)}
+                className="w-full rounded-[3px] border border-dc-border bg-dc-input-deep px-3 py-2 text-sm text-dc-primary focus:border-dc-brand focus:outline-none"
+              >
+                <option value="">ไม่มีหมวดหมู่</option>
+                {categories.map((cat) => (
+                  <option key={cat.category_id} value={cat.category_id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
 
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -410,7 +489,10 @@ export function JoinInviteModal({
         <form onSubmit={handleCheck} className="space-y-4">
           {activeError ? (
             <div className={`transition-opacity duration-150 ${isSubmitting ? 'opacity-60' : 'opacity-100'}`}>
-              <ErrorBanner error={normalizeInviteError(activeError)} />
+              <ErrorBanner
+                title="ไม่สามารถตรวจสอบหรือเข้าร่วมเซิร์ฟเวอร์ได้"
+                error={normalizeInviteError(activeError)}
+              />
             </div>
           ) : null}
 
@@ -500,7 +582,7 @@ export function JoinInviteModal({
 
 interface ServerSettingsModalProps {
   open: boolean;
-  initialTab: 'general' | 'invites' | 'members';
+  initialTab: 'general' | 'roles' | 'invites' | 'members' | 'bans' | 'audit';
   token: string | null;
   serverDetail: ServerDetail | null;
   currentUserId: string | null;
@@ -510,7 +592,22 @@ interface ServerSettingsModalProps {
   onDeleteServer: () => Promise<void>;
   onLeaveServer: () => Promise<void>;
   onRenameChannel: (roomId: string, name: string) => Promise<void>;
+  onMoveChannelCategory: (roomId: string, categoryId: string | null) => Promise<void>;
   onDeleteChannel: (roomId: string) => Promise<void>;
+  onCreateCategory: (name: string) => Promise<void>;
+  onRenameCategory: (categoryId: string, name: string) => Promise<void>;
+  onDeleteCategory: (categoryId: string) => Promise<void>;
+  onCreateRole: (payload: {
+    name: string;
+    color?: string | null;
+    permissions: PermissionKey[];
+  }) => Promise<void>;
+  onUpdateRole: (
+    roleId: string,
+    payload: { name?: string; color?: string | null; permissions?: PermissionKey[] }
+  ) => Promise<void>;
+  onDeleteRole: (roleId: string) => Promise<void>;
+  onUpdateMemberRoles: (userId: string, roleIds: string[]) => Promise<void>;
   onKickMember: (userId: string) => Promise<void>;
   onUpdateMemberRole: (userId: string, role: Exclude<ServerRole, 'OWNER'>) => Promise<void>;
 }
@@ -527,20 +624,43 @@ export function ServerSettingsModal({
   onDeleteServer,
   onLeaveServer,
   onRenameChannel,
+  onMoveChannelCategory,
   onDeleteChannel,
+  onCreateCategory,
+  onRenameCategory,
+  onDeleteCategory,
+  onCreateRole,
+  onUpdateRole,
+  onDeleteRole,
+  onUpdateMemberRoles,
   onKickMember,
   onUpdateMemberRole,
 }: ServerSettingsModalProps) {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<'general' | 'invites' | 'members'>(initialTab);
+  const [tab, setTab] = useState<'general' | 'roles' | 'invites' | 'members' | 'bans' | 'audit'>(initialTab);
   const [serverName, setServerName] = useState('');
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editingCategoryName, setEditingCategoryName] = useState('');
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
   const [editingChannelName, setEditingChannelName] = useState('');
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleColor, setNewRoleColor] = useState<string>(ROLE_COLOR_PRESETS[0]);
+  const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
+  const [roleNameDraft, setRoleNameDraft] = useState('');
+  const [roleColorDraft, setRoleColorDraft] = useState<string>('#5865F2');
+  const [rolePermsDraft, setRolePermsDraft] = useState<PermissionKey[]>([]);
   const [maxUsesInput, setMaxUsesInput] = useState('');
   const [expiresHoursInput, setExpiresHoursInput] = useState('24');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    action: () => Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -549,18 +669,59 @@ export function ServerSettingsModal({
       setEditingChannelId(null);
       setActionError(null);
       setCopiedCode(null);
+      const firstRole = serverDetail?.roles?.[0] ?? null;
+      setSelectedRoleId(firstRole?.role_id ?? null);
     }
-  }, [open, initialTab, serverDetail?.name]);
+  }, [open, initialTab, serverDetail?.name, serverDetail?.roles]);
+
+  const activeRoleItem: ServerRoleItem | null =
+    (serverDetail?.roles ?? []).find((r) => r.role_id === selectedRoleId) ??
+    serverDetail?.roles?.[0] ??
+    null;
+
+  useEffect(() => {
+    if (activeRoleItem) {
+      setRoleNameDraft(activeRoleItem.name);
+      setRoleColorDraft(activeRoleItem.color || '#5865F2');
+      setRolePermsDraft(activeRoleItem.permissions ?? []);
+    }
+  }, [activeRoleItem?.role_id, activeRoleItem?.name, activeRoleItem?.color, activeRoleItem?.permissions]);
 
   const myRole = serverDetail?.my_role ?? 'MEMBER';
+  const myPermissions = new Set<PermissionKey>(serverDetail?.my_permissions ?? []);
+  const hasPerm = (perm: PermissionKey) =>
+    myRole === 'OWNER' ||
+    myPermissions.has('ADMINISTRATOR') ||
+    myPermissions.has(perm);
   const isOwner = myRole === 'OWNER';
-  const isAdmin = myRole === 'OWNER' || myRole === 'ADMIN';
+  const canManageServer = hasPerm('MANAGE_SERVER');
+  const canManageChannels = hasPerm('MANAGE_CHANNELS');
+  const canManageRoles = hasPerm('MANAGE_ROLES');
+  const canManageInvites = hasPerm('MANAGE_INVITES');
+  const canCreateInvites = hasPerm('CREATE_INVITES');
+  const canKickMembers = hasPerm('KICK_MEMBERS');
+  const canBanMembers = hasPerm('BAN_MEMBERS');
+  const canModerateMembers = hasPerm('MODERATE_MEMBERS');
+  const canViewAuditLog = hasPerm('VIEW_AUDIT_LOG') || canManageServer;
+  const isAdmin = canManageServer || canManageChannels;
   const serverId = serverDetail?.server_id ?? '';
 
   const invitesQuery = useQuery({
     queryKey: queryKeys.serverInvites(serverId),
     queryFn: () => fetchInvites(token!, serverId),
-    enabled: open && Boolean(token && serverId && isAdmin && tab === 'invites'),
+    enabled: open && Boolean(token && serverId && canManageInvites && tab === 'invites'),
+  });
+
+  const bansQuery = useQuery({
+    queryKey: queryKeys.serverBans(serverId),
+    queryFn: () => fetchServerBans(token!, serverId),
+    enabled: open && Boolean(token && serverId && canBanMembers && tab === 'bans'),
+  });
+
+  const auditLogsQuery = useQuery({
+    queryKey: queryKeys.serverAuditLogs(serverId),
+    queryFn: () => fetchServerAuditLogs(token!, serverId),
+    enabled: open && Boolean(token && serverId && canViewAuditLog && tab === 'audit'),
   });
 
   const createInviteMutation = useMutation({
@@ -653,12 +814,17 @@ export function ServerSettingsModal({
         </div>
 
         {/* Tabs */}
-        <div className="flex shrink-0 gap-1 border-b border-dc-border-strong/60 px-5 pt-2">
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-dc-border-strong/60 px-5 pt-2">
           {[
-            { id: 'general' as const, label: 'ทั่วไป & ช่อง' },
-            { id: 'invites' as const, label: 'Invite Links' },
-            { id: 'members' as const, label: `สมาชิก (${serverDetail.members.length})` },
-          ].map((item) => (
+            { id: 'general' as const, label: 'ทั่วไป & ช่อง', show: true },
+            { id: 'roles' as const, label: `ยศ & สิทธิ์ (${(serverDetail.roles ?? []).length})`, show: true },
+            { id: 'invites' as const, label: 'Invite Links', show: true },
+            { id: 'members' as const, label: `สมาชิก (${serverDetail.members.length})`, show: true },
+            { id: 'bans' as const, label: 'รายการแบน', show: canBanMembers },
+            { id: 'audit' as const, label: 'Audit Log', show: canViewAuditLog },
+          ]
+            .filter((item) => item.show)
+            .map((item) => (
             <button
               key={item.id}
               type="button"
@@ -776,7 +942,30 @@ export function ServerSettingsModal({
                               </span>
                             </div>
                             {isAdmin ? (
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {(serverDetail.categories ?? []).length > 0 ? (
+                                  <select
+                                    aria-label={`หมวดหมู่ของ ${ch.name}`}
+                                    disabled={busy}
+                                    value={ch.category_id ?? ''}
+                                    onChange={(e) =>
+                                      runAction(() =>
+                                        onMoveChannelCategory(
+                                          ch.room_id,
+                                          e.target.value || null
+                                        )
+                                      )
+                                    }
+                                    className="max-w-32 rounded border border-dc-border bg-dc-sidebar px-1.5 py-1 text-[11px] text-dc-normal focus:border-dc-brand focus:outline-none"
+                                  >
+                                    <option value="">ไม่มีหมวดหมู่</option>
+                                    {(serverDetail.categories ?? []).map((cat) => (
+                                      <option key={cat.category_id} value={cat.category_id}>
+                                        {cat.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : null}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -808,20 +997,141 @@ export function ServerSettingsModal({
                 </div>
               </div>
 
+              {/* Manage Categories */}
+              <div className="space-y-2.5 border-t border-dc-border pt-4">
+                <h3 className="text-xs font-bold tracking-wide text-dc-muted uppercase">
+                  หมวดหมู่ ({(serverDetail.categories ?? []).length})
+                </h3>
+                {isAdmin ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = newCategoryName.trim();
+                      if (!trimmed) return;
+                      runAction(async () => {
+                        await onCreateCategory(trimmed);
+                        setNewCategoryName('');
+                      });
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="เพิ่มหมวดหมู่ใหม่ เช่น TEXT CHANNELS"
+                      className="min-w-0 flex-1 rounded-[3px] border border-dc-border bg-dc-input-deep px-3 py-1.5 text-xs text-dc-primary placeholder:text-dc-faint focus:border-dc-brand focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !newCategoryName.trim()}
+                      className="cursor-pointer rounded-[3px] bg-dc-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-dc-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      เพิ่มหมวดหมู่
+                    </button>
+                  </form>
+                ) : null}
+
+                {(serverDetail.categories ?? []).length > 0 ? (
+                  <div className="divide-y divide-dc-border rounded-md border border-dc-border bg-dc-input-deep">
+                    {(serverDetail.categories ?? []).map((cat) => {
+                      const isEditing = editingCategoryId === cat.category_id;
+                      return (
+                        <div
+                          key={cat.category_id}
+                          className="flex items-center justify-between gap-2 px-3 py-2"
+                        >
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const trimmed = editingCategoryName.trim();
+                                if (!trimmed) return;
+                                runAction(async () => {
+                                  await onRenameCategory(cat.category_id, trimmed);
+                                  setEditingCategoryId(null);
+                                });
+                              }}
+                              className="flex flex-1 items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={editingCategoryName}
+                                onChange={(e) => setEditingCategoryName(e.target.value)}
+                                className="min-w-0 flex-1 rounded border border-dc-border bg-dc-sidebar px-2 py-1 text-xs text-dc-primary focus:border-dc-brand focus:outline-none"
+                                autoFocus
+                              />
+                              <button
+                                type="submit"
+                                disabled={busy}
+                                className="cursor-pointer rounded bg-dc-brand px-2.5 py-1 text-[11px] font-semibold text-white"
+                              >
+                                บันทึก
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCategoryId(null)}
+                                className="cursor-pointer rounded px-2 py-1 text-[11px] text-dc-muted hover:text-dc-primary"
+                              >
+                                ยกเลิก
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <span className="truncate text-xs font-semibold tracking-wide text-dc-primary uppercase">
+                                {cat.name}
+                              </span>
+                              {isAdmin ? (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingCategoryId(cat.category_id);
+                                      setEditingCategoryName(cat.name);
+                                    }}
+                                    className="cursor-pointer rounded px-2 py-1 text-[11px] font-medium text-dc-muted hover:bg-dc-hover hover:text-dc-primary"
+                                  >
+                                    เปลี่ยนชื่อ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => runAction(() => onDeleteCategory(cat.category_id))}
+                                    aria-label={`ลบหมวดหมู่ ${cat.name}`}
+                                    className="cursor-pointer rounded p-1 text-dc-red hover:bg-dc-red/10 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
               {/* Danger zone */}
               <div className="border-t border-dc-border pt-4">
                 {isOwner ? (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(`ยืนยันการลบเซิร์ฟเวอร์ "${serverDetail.name}"?`)) {
-                        runAction(async () => {
+                    onClick={() =>
+                      setConfirmState({
+                        title: `ลบเซิร์ฟเวอร์ "${serverDetail.name}"?`,
+                        description:
+                          'ช่องข้อความ ช่องเสียง และ Invite Link ทั้งหมดในเซิร์ฟเวอร์นี้จะถูกลบอย่างถาวร',
+                        confirmLabel: 'ลบเซิร์ฟเวอร์',
+                        action: async () => {
                           await onDeleteServer();
                           onClose();
-                        });
-                      }
-                    }}
+                        },
+                      })
+                    }
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] bg-dc-red px-3.5 py-2 text-xs font-semibold text-white hover:bg-dc-red-hover disabled:opacity-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -831,14 +1141,18 @@ export function ServerSettingsModal({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(`ต้องการออกจากเซิร์ฟเวอร์ "${serverDetail.name}" หรือไม่?`)) {
-                        runAction(async () => {
+                    onClick={() =>
+                      setConfirmState({
+                        title: `ออกจากเซิร์ฟเวอร์ "${serverDetail.name}"?`,
+                        description:
+                          'คุณจะไม่สามารถเข้าถึงช่องแชทในเซิร์ฟเวอร์นี้ได้อีกจนกว่าจะได้รับเชิญใหม่',
+                        confirmLabel: 'ออกจากเซิร์ฟเวอร์',
+                        action: async () => {
                           await onLeaveServer();
                           onClose();
-                        });
-                      }
-                    }}
+                        },
+                      })
+                    }
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] bg-dc-red px-3.5 py-2 text-xs font-semibold text-white hover:bg-dc-red-hover disabled:opacity-50"
                   >
                     <LogOut className="h-3.5 w-3.5" />
@@ -849,10 +1163,226 @@ export function ServerSettingsModal({
             </div>
           ) : null}
 
+          {tab === 'roles' ? (
+            <div className="space-y-4">
+              {canManageRoles ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = newRoleName.trim();
+                    if (!trimmed) return;
+                    runAction(async () => {
+                      await onCreateRole({
+                        name: trimmed,
+                        color: newRoleColor,
+                        permissions: ['SEND_MESSAGES', 'CREATE_INVITES'],
+                      });
+                      setNewRoleName('');
+                    });
+                  }}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-dc-border bg-dc-input-deep p-3"
+                >
+                  <input
+                    type="text"
+                    maxLength={64}
+                    value={newRoleName}
+                    onChange={(e) => setNewRoleName(e.target.value)}
+                    placeholder="ชื่อยศใหม่ เช่น Moderator"
+                    className="min-w-0 flex-1 rounded-[3px] border border-dc-border bg-dc-sidebar px-3 py-1.5 text-xs text-dc-primary focus:border-dc-brand focus:outline-none"
+                  />
+                  <div className="flex items-center gap-1">
+                    {ROLE_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setNewRoleColor(c)}
+                        style={{ backgroundColor: c }}
+                        aria-label={`เลือกสี ${c}`}
+                        className={`h-5 w-5 cursor-pointer rounded-full transition-transform ${
+                          newRoleColor === c ? 'scale-110 ring-2 ring-white' : 'opacity-80 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy || !newRoleName.trim()}
+                    className="cursor-pointer rounded-[3px] bg-dc-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-dc-brand-hover disabled:opacity-50"
+                  >
+                    สร้างยศ
+                  </button>
+                </form>
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-[190px_1fr]">
+                {/* Role list */}
+                <div className="space-y-1 rounded-md border border-dc-border bg-dc-input-deep p-2">
+                  {(serverDetail.roles ?? []).map((r) => {
+                    const active = activeRoleItem?.role_id === r.role_id;
+                    return (
+                      <button
+                        key={r.role_id}
+                        type="button"
+                        onClick={() => setSelectedRoleId(r.role_id)}
+                        className={`flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-semibold transition-colors ${
+                          active
+                            ? 'bg-dc-selected text-dc-primary'
+                            : 'text-dc-muted hover:bg-dc-hover hover:text-dc-primary'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: r.color || '#99AAB5' }}
+                        />
+                        <span className="truncate">{r.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected role editor */}
+                {activeRoleItem ? (
+                  <div className="space-y-4 rounded-md border border-dc-border bg-dc-input-deep p-3.5">
+                    {!activeRoleItem.is_default ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          disabled={!canManageRoles}
+                          value={roleNameDraft}
+                          onChange={(e) => setRoleNameDraft(e.target.value)}
+                          className="min-w-0 flex-1 rounded-[3px] border border-dc-border bg-dc-sidebar px-2.5 py-1.5 text-xs font-semibold text-dc-primary focus:border-dc-brand focus:outline-none disabled:opacity-60"
+                        />
+                        <input
+                          type="color"
+                          disabled={!canManageRoles}
+                          value={roleColorDraft}
+                          onChange={(e) => setRoleColorDraft(e.target.value)}
+                          aria-label="สีของยศ"
+                          className="h-8 w-10 cursor-pointer rounded border border-dc-border bg-dc-sidebar p-0.5"
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs font-bold text-dc-primary">
+                        @everyone (สิทธิ์พื้นฐานของสมาชิกทุกคน)
+                      </p>
+                    )}
+
+                    <div className="space-y-2">
+                      {PERMISSION_META.filter(
+                        (p) => !(activeRoleItem.is_default && p.key === 'ADMINISTRATOR')
+                      ).map((p) => {
+                        const checked = rolePermsDraft.includes(p.key);
+                        return (
+                          <label
+                            key={p.key}
+                            className="flex cursor-pointer items-start justify-between gap-3 rounded px-2 py-1.5 hover:bg-dc-hover/60"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-dc-primary">{p.label}</p>
+                              <p className="text-[11px] text-dc-faint">{p.desc}</p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              disabled={!canManageRoles}
+                              checked={checked}
+                              onChange={() => {
+                                setRolePermsDraft((prev) =>
+                                  prev.includes(p.key)
+                                    ? prev.filter((item) => item !== p.key)
+                                    : [...prev, p.key]
+                                );
+                              }}
+                              className="mt-0.5 h-4 w-4 accent-dc-brand"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {canManageRoles ? (
+                      <div className="flex items-center justify-between gap-2 border-t border-dc-border pt-3">
+                        {!activeRoleItem.is_default ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmState({
+                                title: `ลบยศ "${activeRoleItem.name}"?`,
+                                description:
+                                  'สมาชิกที่มียศนี้อยู่จะถูกถอดยศออกทันที การกระทำนี้ไม่สามารถย้อนกลับได้',
+                                confirmLabel: 'ลบยศ',
+                                action: async () => {
+                                  await onDeleteRole(activeRoleItem.role_id);
+                                  setSelectedRoleId(null);
+                                },
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] px-2.5 py-1.5 text-xs font-semibold text-dc-red hover:bg-dc-red/10"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            ลบยศ
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              if (activeRoleItem.is_default) {
+                                setRolePermsDraft(['CREATE_INVITES', 'SEND_MESSAGES']);
+                              } else {
+                                setRoleNameDraft(activeRoleItem.name);
+                                setRoleColorDraft(activeRoleItem.color || '#5865F2');
+                                setRolePermsDraft(activeRoleItem.permissions ?? []);
+                              }
+                            }}
+                            title={
+                              activeRoleItem.is_default
+                                ? 'คืนค่าสิทธิ์เริ่มต้นของ @everyone'
+                                : 'คืนค่าที่ยังไม่ได้บันทึก'
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] bg-dc-hover px-3 py-1.5 text-xs font-semibold text-dc-normal hover:bg-dc-selected hover:text-dc-primary disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            คืนค่า
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction(() =>
+                                onUpdateRole(activeRoleItem.role_id, {
+                                  ...(activeRoleItem.is_default
+                                    ? {}
+                                    : {
+                                        name: roleNameDraft.trim() || activeRoleItem.name,
+                                        color: roleColorDraft,
+                                      }),
+                                  permissions: rolePermsDraft,
+                                })
+                              )
+                            }
+                            className="cursor-pointer rounded-[3px] bg-dc-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-dc-brand-hover disabled:opacity-50"
+                          >
+                            บันทึกสิทธิ์
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {tab === 'invites' ? (
             <div className="space-y-5">
               {/* Create Invite */}
-              <div className="rounded-md border border-dc-border bg-dc-input-deep p-4 space-y-3">
+              {canCreateInvites ? (
+                <div className="rounded-md border border-dc-border bg-dc-input-deep p-4 space-y-3">
                 <h3 className="text-xs font-bold tracking-wide text-dc-muted uppercase">
                   สร้างลิงก์คำเชิญใหม่
                 </h3>
@@ -913,9 +1443,12 @@ export function ServerSettingsModal({
                   ) : null}
                 </div>
               </div>
+              ) : (
+                <p className="text-xs text-dc-muted">คุณไม่มีสิทธิ์สร้างลิงก์คำเชิญในเซิร์ฟเวอร์นี้</p>
+              )}
 
-              {/* Active Invites List (OWNER/ADMIN) */}
-              {isAdmin ? (
+              {/* Active Invites List */}
+              {canManageInvites ? (
                 <div className="space-y-2">
                   <h3 className="text-xs font-bold tracking-wide text-dc-muted uppercase">
                     ลิงก์คำเชิญที่ใช้งานอยู่
@@ -993,83 +1526,321 @@ export function ServerSettingsModal({
                 const isOnline = isSelf || onlineUserIds.has(m.user_id);
                 const canKick =
                   !isSelf &&
-                  ((isOwner && m.role !== 'OWNER') ||
-                    (myRole === 'ADMIN' && m.role === 'MEMBER'));
+                  canKickMembers &&
+                  m.role !== 'OWNER' &&
+                  (isOwner || m.role === 'MEMBER');
+                const canBan =
+                  !isSelf &&
+                  canBanMembers &&
+                  m.role !== 'OWNER' &&
+                  (isOwner || m.role === 'MEMBER');
+                const canTimeout =
+                  !isSelf &&
+                  canModerateMembers &&
+                  m.role !== 'OWNER' &&
+                  (isOwner || m.role === 'MEMBER');
+                const isTimedOut = Boolean(
+                  m.timeout_until && new Date(m.timeout_until) > new Date()
+                );
                 const canChangeRole = isOwner && m.role !== 'OWNER' && !isSelf;
+                const customRoles = (serverDetail.roles ?? []).filter((r) => !r.is_default);
+                const memberRoleIds = m.role_ids ?? [];
 
                 return (
                   <div
                     key={m.server_member_id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+                    className="space-y-2 px-3 py-2.5"
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <UserAvatar
-                        name={displayName}
-                        seed={m.user_id}
-                        avatarUrl={m.user?.avatar_url}
-                        size="sm"
-                        online={isOnline}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-medium text-dc-primary">
-                            {displayName}
-                          </span>
-                          {m.role === 'OWNER' ? (
-                            <Crown className="h-3.5 w-3.5 shrink-0 text-dc-yellow" />
-                          ) : m.role === 'ADMIN' ? (
-                            <Shield className="h-3.5 w-3.5 shrink-0 text-dc-brand" />
-                          ) : null}
-                          {isSelf ? (
-                            <span className="text-[10px] text-dc-faint">(คุณ)</span>
-                          ) : null}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <UserAvatar
+                          name={displayName}
+                          seed={m.user_id}
+                          avatarUrl={m.user?.avatar_url}
+                          size="sm"
+                          online={isOnline}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-medium text-dc-primary">
+                              {displayName}
+                            </span>
+                            {m.role === 'OWNER' ? (
+                              <Crown className="h-3.5 w-3.5 shrink-0 text-dc-yellow" />
+                            ) : m.role === 'ADMIN' ? (
+                              <Shield className="h-3.5 w-3.5 shrink-0 text-dc-brand" />
+                            ) : null}
+                            {isSelf ? (
+                              <span className="text-[10px] text-dc-faint">(คุณ)</span>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] text-dc-faint">
+                            {m.role}
+                            {isTimedOut && m.timeout_until
+                              ? ` • ถูก Timeout ถึง ${formatDateTime(m.timeout_until)}`
+                              : ''}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-dc-faint">{m.role}</p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {canChangeRole ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction(() =>
+                                onUpdateMemberRole(
+                                  m.user_id,
+                                  m.role === 'ADMIN' ? 'MEMBER' : 'ADMIN'
+                                )
+                              )
+                            }
+                            className="cursor-pointer rounded bg-dc-sidebar px-2.5 py-1 text-[11px] font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+                          >
+                            {m.role === 'ADMIN' ? 'ลดเป็น MEMBER' : 'ตั้งเป็น ADMIN'}
+                          </button>
+                        ) : null}
+
+                        {canTimeout ? (
+                          <select
+                            aria-label={`Timeout ${displayName}`}
+                            disabled={busy}
+                            value=""
+                            onChange={(e) => {
+                              const mins = Number(e.target.value);
+                              if (Number.isNaN(mins) || !token) return;
+                              runAction(async () => {
+                                await timeoutServerMember(token, serverId, m.user_id, mins);
+                                queryClient.invalidateQueries({
+                                  queryKey: queryKeys.serverDetail(serverId),
+                                });
+                              });
+                            }}
+                            className="cursor-pointer rounded bg-dc-sidebar px-2 py-1 text-[11px] text-dc-normal focus:outline-none"
+                          >
+                            <option value="" disabled>
+                              {isTimedOut ? 'Timeout...' : 'Timeout'}
+                            </option>
+                            <option value="5">5 นาที</option>
+                            <option value="60">1 ชั่วโมง</option>
+                            <option value="1440">1 วัน</option>
+                            {isTimedOut ? <option value="0">ปลด Timeout</option> : null}
+                          </select>
+                        ) : null}
+
+                        {canKick ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmState({
+                                title: `เตะ ${displayName} ออกจากเซิร์ฟเวอร์?`,
+                                description:
+                                  'สมาชิกคนนี้จะถูกนำออกจากทุกช่องในเซิร์ฟเวอร์ทันที แต่ยังสามารถกลับเข้ามาใหม่ได้หากมี Invite Link',
+                                confirmLabel: 'เตะสมาชิก',
+                                action: () => onKickMember(m.user_id),
+                              })
+                            }
+                            aria-label={`เตะ ${displayName}`}
+                            title="เตะสมาชิก"
+                            className="cursor-pointer rounded p-1.5 text-dc-muted hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+                          >
+                            <UserMinus className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
+
+                        {canBan ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              setConfirmState({
+                                title: `แบน ${displayName} ถาวร?`,
+                                description:
+                                  'สมาชิกคนนี้จะถูกเตะออกและไม่สามารถใช้ Invite Link กลับเข้าเซิร์ฟเวอร์ได้อีกจนกว่าจะปลดแบน',
+                                confirmLabel: 'แบนสมาชิก',
+                                action: async () => {
+                                  if (!token) return;
+                                  await banServerMember(token, serverId, m.user_id);
+                                  queryClient.invalidateQueries({
+                                    queryKey: queryKeys.serverDetail(serverId),
+                                  });
+                                  queryClient.invalidateQueries({
+                                    queryKey: queryKeys.serverBans(serverId),
+                                  });
+                                },
+                              })
+                            }
+                            aria-label={`แบน ${displayName}`}
+                            title="แบนสมาชิก"
+                            className="cursor-pointer rounded p-1.5 text-dc-red hover:bg-dc-red/10 disabled:opacity-50"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {canChangeRole ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            runAction(() =>
-                              onUpdateMemberRole(
-                                m.user_id,
-                                m.role === 'ADMIN' ? 'MEMBER' : 'ADMIN'
-                              )
-                            )
-                          }
-                          className="cursor-pointer rounded bg-dc-sidebar px-2.5 py-1 text-[11px] font-medium text-dc-normal hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
-                        >
-                          {m.role === 'ADMIN' ? 'ลดเป็น MEMBER' : 'ตั้งเป็น ADMIN'}
-                        </button>
-                      ) : null}
-
-                      {canKick ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            if (window.confirm(`ต้องการเตะ ${displayName} ออกจากเซิร์ฟเวอร์หรือไม่?`)) {
-                              runAction(() => onKickMember(m.user_id));
-                            }
-                          }}
-                          aria-label={`เตะ ${displayName}`}
-                          className="cursor-pointer rounded p-1.5 text-dc-red hover:bg-dc-red/10 disabled:opacity-50"
-                        >
-                          <UserMinus className="h-3.5 w-3.5" />
-                        </button>
-                      ) : null}
-                    </div>
+                    {customRoles.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pl-10">
+                        {customRoles.map((r) => {
+                          const assigned = memberRoleIds.includes(r.role_id);
+                          if (!canManageRoles && !assigned) return null;
+                          return (
+                            <button
+                              key={r.role_id}
+                              type="button"
+                              disabled={!canManageRoles || busy}
+                              onClick={() => {
+                                const nextIds = assigned
+                                  ? memberRoleIds.filter((id) => id !== r.role_id)
+                                  : [...memberRoleIds, r.role_id];
+                                runAction(() => onUpdateMemberRoles(m.user_id, nextIds));
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                canManageRoles ? 'cursor-pointer' : 'cursor-default'
+                              } ${
+                                assigned
+                                  ? 'border-dc-brand/60 bg-dc-brand/15 text-dc-primary'
+                                  : 'border-dc-border bg-dc-sidebar text-dc-faint hover:text-dc-normal'
+                              }`}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-full"
+                                style={{ backgroundColor: r.color || '#99AAB5' }}
+                              />
+                              <span>{r.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
             </div>
           ) : null}
+
+          {tab === 'bans' && canBanMembers ? (
+            <div className="space-y-3">
+              {bansQuery.isLoading ? (
+                <p className="text-xs text-dc-muted">กำลังโหลดรายการแบน...</p>
+              ) : (bansQuery.data?.data ?? []).length === 0 ? (
+                <p className="text-xs text-dc-faint">ยังไม่มีสมาชิกที่ถูกแบน</p>
+              ) : (
+                <div className="divide-y divide-dc-border rounded-md border border-dc-border bg-dc-input-deep">
+                  {(bansQuery.data?.data ?? []).map((ban) => {
+                    const targetName = ban.user ? getUserDisplayName(ban.user) : ban.user_id;
+                    return (
+                      <div
+                        key={ban.ban_id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <UserAvatar
+                            name={targetName}
+                            seed={ban.user_id}
+                            avatarUrl={ban.user?.avatar_url}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-dc-primary">
+                              {targetName}
+                            </p>
+                            <p className="text-[11px] text-dc-faint">
+                              {ban.reason ? `เหตุผล: ${ban.reason} • ` : ''}
+                              แบนเมื่อ {formatDateTime(ban.created_date)}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            runAction(async () => {
+                              if (!token) return;
+                              await unbanServerMember(token, serverId, ban.user_id);
+                              queryClient.invalidateQueries({
+                                queryKey: queryKeys.serverBans(serverId),
+                              });
+                            })
+                          }
+                          className="cursor-pointer rounded bg-dc-sidebar px-2.5 py-1 text-[11px] font-semibold text-dc-normal hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+                        >
+                          ปลดแบน
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {tab === 'audit' && canViewAuditLog ? (
+            <div className="space-y-3">
+              {auditLogsQuery.isLoading ? (
+                <p className="text-xs text-dc-muted">กำลังโหลด Audit Log...</p>
+              ) : (auditLogsQuery.data?.data ?? []).length === 0 ? (
+                <p className="text-xs text-dc-faint">ยังไม่มีประวัติการดำเนินการ</p>
+              ) : (
+                <div className="divide-y divide-dc-border rounded-md border border-dc-border bg-dc-input-deep">
+                  {(auditLogsQuery.data?.data ?? []).map((log) => {
+                    const actorName = log.actor ? getUserDisplayName(log.actor) : log.actor_id;
+                    const targetName = log.target_user
+                      ? getUserDisplayName(log.target_user)
+                      : log.target_id;
+                    return (
+                      <div key={log.log_id} className="flex items-start gap-2.5 px-3 py-2.5">
+                        <History className="mt-0.5 h-4 w-4 shrink-0 text-dc-faint" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="font-semibold text-dc-primary">{actorName}</span>
+                            <span className="font-mono-code rounded bg-dc-sidebar px-1.5 py-0.5 text-[10px] font-semibold text-dc-brand">
+                              {log.action}
+                            </span>
+                            {targetName ? (
+                              <span className="truncate text-dc-normal">→ {targetName}</span>
+                            ) : null}
+                          </div>
+                          {log.reason ? (
+                            <p className="mt-0.5 text-[11px] text-dc-muted">
+                              เหตุผล: {log.reason}
+                            </p>
+                          ) : null}
+                          <p className="mt-0.5 flex items-center gap-1 text-[10px] text-dc-faint">
+                            <Clock className="h-3 w-3" />
+                            {formatDateTime(log.created_date)}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description}
+        confirmLabel={confirmState?.confirmLabel}
+        tone="danger"
+        isPending={busy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (!confirmState) return;
+          const fn = confirmState.action;
+          runAction(async () => {
+            await fn();
+            setConfirmState(null);
+          });
+        }}
+      />
     </div>
   );
 }

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState, type InputHTMLAttributes, type ReactNode } from 'react';
-import { AlertCircle, Eye, EyeOff, Inbox, RefreshCw } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, AlertTriangle, Eye, EyeOff, Inbox, RefreshCw } from 'lucide-react';
 import { ApiError, getAvatarSrc } from '@/lib/api';
 import { formatErrorDetails, getAvatarColor } from '@/lib/format';
 import type { UserStatus } from '@/types/api';
@@ -73,6 +74,7 @@ export function UserAvatar({
         <img
           src={src}
           alt={name}
+          referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className="h-full w-full rounded-full object-cover"
         />
@@ -278,5 +280,111 @@ export function PasswordInput({
         )}
       </button>
     </div>
+  );
+}
+
+interface ConfirmModalProps {
+  open: boolean;
+  title: string;
+  description?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'brand';
+  isPending?: boolean;
+  onCancel: () => void;
+  onConfirm: () => Promise<void> | void;
+}
+
+export function ConfirmModal({
+  open,
+  title,
+  description,
+  confirmLabel = 'ยืนยัน',
+  cancelLabel = 'ยกเลิก',
+  tone = 'danger',
+  isPending = false,
+  onCancel,
+  onConfirm,
+}: ConfirmModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isPending) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, isPending, onCancel]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="confirm-modal-title"
+      aria-describedby={description ? 'confirm-modal-desc' : undefined}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !isPending) onCancel();
+      }}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+    >
+      <div className="w-full max-w-sm overflow-hidden rounded-lg border border-dc-border-strong bg-dc-sidebar shadow-2xl">
+        <div className="p-5">
+          <div className="flex items-start gap-3">
+            <span
+              className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                tone === 'danger'
+                  ? 'bg-dc-red/15 text-dc-red'
+                  : 'bg-dc-brand/15 text-dc-brand'
+              }`}
+            >
+              <AlertTriangle className="h-4 w-4" strokeWidth={2.2} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3
+                id="confirm-modal-title"
+                className="text-sm font-bold text-dc-primary"
+              >
+                {title}
+              </h3>
+              {description ? (
+                <p
+                  id="confirm-modal-desc"
+                  className="mt-1.5 text-xs leading-relaxed text-dc-muted"
+                >
+                  {description}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 bg-dc-rail/70 px-5 py-3">
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={onCancel}
+            className="cursor-pointer rounded-[3px] px-3.5 py-1.5 text-xs font-semibold text-dc-normal transition-colors hover:bg-dc-hover hover:text-dc-primary disabled:opacity-50"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={onConfirm}
+            className={`cursor-pointer rounded-[3px] px-4 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 ${
+              tone === 'danger'
+                ? 'bg-dc-red hover:bg-dc-red-hover'
+                : 'bg-dc-brand hover:bg-dc-brand-hover'
+            }`}
+          >
+            {isPending ? 'กำลังดำเนินการ...' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
