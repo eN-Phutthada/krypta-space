@@ -789,17 +789,17 @@ export async function revokeInvite(
 }
 
 export async function fetchInvitePreview(
-  token: string,
+  token: string | null | undefined,
   code: string
 ): Promise<ApiDataResponse<InvitePreview>> {
   return apiRequest<ApiDataResponse<InvitePreview>>(
     `/api/servers/invites/${encodeURIComponent(code.trim())}`,
-    { token }
+    { token, cache: 'no-store' }
   );
 }
 
 export async function joinByInvite(
-  token: string,
+  token: string | null | undefined,
   code: string
 ): Promise<JoinInviteResponse> {
   return apiRequest<JoinInviteResponse>(

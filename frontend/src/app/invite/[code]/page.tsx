@@ -3,11 +3,74 @@
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Lock, Server as ServerIcon, Users } from 'lucide-react';
-import { fetchInvitePreview, joinByInvite } from '@/lib/api';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  Link2Off,
+  Lock,
+  Server as ServerIcon,
+  Users,
+} from 'lucide-react';
+import { ApiError, fetchInvitePreview, joinByInvite } from '@/lib/api';
 import { queryKeys } from '@/lib/query-keys';
 import { useAuth } from '@/providers/auth-provider';
 import { EmptyState, ErrorBanner, Skeleton } from '@/components/ui';
+
+function getInviteErrorInfo(err: unknown): {
+  isTerminalInviteError: boolean;
+  title: string;
+  description: string;
+  kind: 'expired' | 'max_uses' | 'not_found' | 'other';
+} {
+  if (err instanceof ApiError) {
+    const msg = err.message.toLowerCase();
+    if (err.status === 410) {
+      if (msg.includes('maximum uses')) {
+        return {
+          isTerminalInviteError: true,
+          kind: 'max_uses',
+          title: 'ลิงก์คำเชิญนี้ถูกใช้ครบจำนวนแล้ว',
+          description:
+            'ลิงก์คำเชิญนี้มีผู้ใช้งานครบตามโควตาที่กำหนดไว้แล้ว กรุณาขอลิงก์คำเชิญใหม่จากเจ้าของหรือแอดมินเซิร์ฟเวอร์',
+        };
+      }
+      if (msg.includes('expired')) {
+        return {
+          isTerminalInviteError: true,
+          kind: 'expired',
+          title: 'ลิงก์คำเชิญนี้หมดอายุแล้ว',
+          description:
+            'ลิงก์คำเชิญนี้เลยเวลาที่กำหนดไว้แล้ว กรุณาขอลิงก์คำเชิญใหม่จากสมาชิกในเซิร์ฟเวอร์',
+        };
+      }
+      return {
+        isTerminalInviteError: true,
+        kind: 'expired',
+        title: 'ลิงก์คำเชิญนี้ไม่สามารถใช้งานได้แล้ว',
+        description:
+          'ลิงก์คำเชิญนี้อาจหมดอายุหรือถูกใช้งานครบจำนวนแล้ว กรุณาขอลิงก์ใหม่',
+      };
+    }
+
+    if (err.status === 404) {
+      return {
+        isTerminalInviteError: true,
+        kind: 'not_found',
+        title: 'ไม่พบลิงก์คำเชิญนี้',
+        description:
+          'รหัสคำเชิญไม่ถูกต้อง ถูกลบ หรือถูกยกเลิกไปแล้ว กรุณาตรวจสอบลิงก์อีกครั้ง',
+      };
+    }
+  }
+
+  return {
+    isTerminalInviteError: false,
+    kind: 'other',
+    title: 'ไม่สามารถตรวจสอบคำเชิญได้',
+    description: 'เกิดข้อผิดพลาดในการเชื่อมต่อ กรุณาลองใหม่อีกครั้ง',
+  };
+}
 
 export default function InviteJoinPage() {
   const params = useParams<{ code: string }>();
@@ -23,6 +86,10 @@ export default function InviteJoinPage() {
     queryFn: () => fetchInvitePreview(token!, code),
     enabled: isHydrated && isAuthenticated && Boolean(code),
     retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 
   const joinMutation = useMutation({
@@ -69,6 +136,12 @@ export default function InviteJoinPage() {
   }
 
   const preview = previewQuery.data?.data;
+  const previewErrInfo = previewQuery.isError
+    ? getInviteErrorInfo(previewQuery.error)
+    : null;
+  const joinErrInfo = joinMutation.error
+    ? getInviteErrorInfo(joinMutation.error)
+    : null;
 
   return (
     <div className="flex min-h-[calc(100dvh-3rem)] items-center justify-center p-6">
@@ -79,16 +152,46 @@ export default function InviteJoinPage() {
             <Skeleton className="h-8 w-56" />
             <Skeleton className="h-10 w-full" />
           </div>
-        ) : previewQuery.isError ? (
-          <div className="space-y-4">
-            <ErrorBanner error={previewQuery.error} onRetry={() => previewQuery.refetch()} />
-            <Link
-              href="/chat"
-              className="inline-flex text-xs font-semibold text-dc-brand hover:underline"
-            >
-              กลับไปหน้าแชท
-            </Link>
-          </div>
+        ) : previewQuery.isError && previewErrInfo ? (
+          previewErrInfo.isTerminalInviteError ? (
+            <div className="space-y-4 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-dc-red/15 text-dc-red">
+                {previewErrInfo.kind === 'expired' ? (
+                  <Clock className="h-7 w-7" strokeWidth={2} />
+                ) : previewErrInfo.kind === 'max_uses' ? (
+                  <AlertTriangle className="h-7 w-7" strokeWidth={2} />
+                ) : (
+                  <Link2Off className="h-7 w-7" strokeWidth={2} />
+                )}
+              </div>
+
+              <div>
+                <h1 className="text-lg font-bold text-dc-primary">
+                  {previewErrInfo.title}
+                </h1>
+                <p className="mt-1.5 text-xs leading-relaxed text-dc-muted">
+                  {previewErrInfo.description}
+                </p>
+              </div>
+
+              <Link
+                href="/chat"
+                className="inline-flex w-full items-center justify-center rounded-[3px] bg-dc-brand px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-dc-brand-hover"
+              >
+                กลับไปหน้าแชท
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <ErrorBanner error={previewQuery.error} onRetry={() => previewQuery.refetch()} />
+              <Link
+                href="/chat"
+                className="inline-flex text-xs font-semibold text-dc-brand hover:underline"
+              >
+                กลับไปหน้าแชท
+              </Link>
+            </div>
+          )
         ) : preview ? (
           <div className="space-y-5 text-center">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-dc-brand text-white shadow-md">
@@ -115,7 +218,16 @@ export default function InviteJoinPage() {
               </div>
             </div>
 
-            {joinMutation.error ? <ErrorBanner error={joinMutation.error} /> : null}
+            {joinMutation.error ? (
+              joinErrInfo?.isTerminalInviteError ? (
+                <div className="rounded-md border border-dc-red/40 bg-dc-red/10 px-3 py-2.5 text-left text-xs text-dc-red">
+                  <p className="font-bold">{joinErrInfo.title}</p>
+                  <p className="mt-0.5 text-[11px] opacity-90">{joinErrInfo.description}</p>
+                </div>
+              ) : (
+                <ErrorBanner error={joinMutation.error} />
+              )
+            ) : null}
 
             <div className="space-y-2">
               <button

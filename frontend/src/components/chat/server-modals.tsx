@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ApiError,
   createInvite,
   fetchInvitePreview,
   fetchInvites,
@@ -38,9 +39,38 @@ import { ErrorBanner, UserAvatar } from '@/components/ui';
 function extractInviteCode(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
-  const match = trimmed.match(/\/invite\/([^/?#]+)/i);
-  if (match && match[1]) return match[1].trim();
+  const pathMatch = trimmed.match(/\/invites?\/([^/?#\s]+)/i);
+  if (pathMatch && pathMatch[1]) return pathMatch[1].trim();
+  const queryMatch = trimmed.match(/[?&](?:invite|code)=([^&#\s]+)/i);
+  if (queryMatch && queryMatch[1]) return queryMatch[1].trim();
   return trimmed;
+}
+
+function normalizeInviteError(err: unknown): unknown {
+  if (!(err instanceof ApiError)) return err;
+  const msg = err.message.toLowerCase();
+  if (err.status === 400) {
+    return new ApiError(
+      'รูปแบบรหัสคำเชิญไม่ถูกต้อง (กรุณาใส่รหัส 4–16 ตัวอักษร หรือลิงก์ /invite/รหัส)',
+      400
+    );
+  }
+  if (err.status === 410) {
+    if (msg.includes('maximum uses')) {
+      return new ApiError(
+        'ลิงก์คำเชิญนี้ถูกใช้ครบจำนวนสูงสุดแล้ว กรุณาขอลิงก์ใหม่จากเจ้าของหรือแอดมินเซิร์ฟเวอร์',
+        410
+      );
+    }
+    if (msg.includes('expired')) {
+      return new ApiError('ลิงก์คำเชิญนี้หมดอายุแล้ว กรุณาขอลิงก์ใหม่', 410);
+    }
+    return new ApiError('ลิงก์คำเชิญนี้หมดอายุหรือถูกใช้ครบจำนวนแล้ว', 410);
+  }
+  if (err.status === 404) {
+    return new ApiError('ไม่พบลิงก์คำเชิญนี้ รหัสอาจไม่ถูกต้องหรือถูกยกเลิกแล้ว', 404);
+  }
+  return err;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -307,44 +337,51 @@ export function JoinInviteModal({
 }: JoinInviteModalProps) {
   const [input, setInput] = useState('');
   const [preview, setPreview] = useState<InvitePreview | null>(null);
-  const [previewError, setPreviewError] = useState<unknown>(null);
+  const [activeError, setActiveError] = useState<unknown>(null);
+
+  const previewMutation = useMutation({
+    mutationFn: (code: string) => fetchInvitePreview(token, code),
+    onSuccess: (res) => {
+      setPreview(res.data);
+      setActiveError(null);
+    },
+    onError: (err) => {
+      setPreview(null);
+      setActiveError(err);
+    },
+  });
+
+  const joinMutation = useMutation({
+    mutationFn: (code: string) => joinByInvite(token, code),
+    onSuccess: (res) => {
+      setActiveError(null);
+      onJoined(res.data);
+      onClose();
+    },
+    onError: (err) => {
+      setActiveError(err);
+    },
+  });
 
   useEffect(() => {
     if (open) {
       setInput('');
       setPreview(null);
-      setPreviewError(null);
+      setActiveError(null);
+      previewMutation.reset();
+      joinMutation.reset();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  const previewMutation = useMutation({
-    mutationFn: (code: string) => fetchInvitePreview(token!, code),
-    onSuccess: (res) => {
-      setPreview(res.data);
-      setPreviewError(null);
-    },
-    onError: (err) => {
-      setPreview(null);
-      setPreviewError(err);
-    },
-  });
-
-  const joinMutation = useMutation({
-    mutationFn: (code: string) => joinByInvite(token!, code),
-    onSuccess: (res) => {
-      onJoined(res.data);
-      onClose();
-    },
-  });
 
   if (!open) return null;
 
   const code = extractInviteCode(input);
+  const isSubmitting = previewMutation.isPending || joinMutation.isPending;
 
   const handleCheck = (e: FormEvent) => {
     e.preventDefault();
-    if (!code || !token) return;
-    joinMutation.reset();
+    if (!code || isSubmitting) return;
     previewMutation.mutate(code);
   };
 
@@ -371,8 +408,11 @@ export function JoinInviteModal({
         </div>
 
         <form onSubmit={handleCheck} className="space-y-4">
-          {previewError ? <ErrorBanner error={previewError} /> : null}
-          {joinMutation.error ? <ErrorBanner error={joinMutation.error} /> : null}
+          {activeError ? (
+            <div className={`transition-opacity duration-150 ${isSubmitting ? 'opacity-60' : 'opacity-100'}`}>
+              <ErrorBanner error={normalizeInviteError(activeError)} />
+            </div>
+          ) : null}
 
           <div>
             <label
@@ -390,6 +430,7 @@ export function JoinInviteModal({
                 onChange={(e) => {
                   setInput(e.target.value);
                   setPreview(null);
+                  setActiveError(null);
                 }}
                 placeholder="เช่น aBc123Xy หรือ http://.../invite/aBc123Xy"
                 className="min-w-0 flex-1 rounded-[3px] border border-dc-border bg-dc-input-deep px-3 py-2 text-sm text-dc-primary placeholder:text-dc-faint focus:border-dc-brand focus:outline-none"
@@ -437,8 +478,11 @@ export function JoinInviteModal({
             </button>
             <button
               type="button"
-              disabled={joinMutation.isPending || code.length < 4}
-              onClick={() => code && joinMutation.mutate(code)}
+              disabled={isSubmitting || code.length < 4}
+              onClick={() => {
+                if (!code || isSubmitting) return;
+                joinMutation.mutate(code);
+              }}
               className="cursor-pointer rounded-[3px] bg-dc-brand px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-dc-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {joinMutation.isPending ? 'กำลังเข้าร่วม...' : 'เข้าร่วมเซิร์ฟเวอร์'}
@@ -543,8 +587,15 @@ export function ServerSettingsModal({
 
   const revokeInviteMutation = useMutation({
     mutationFn: (inviteId: string) => revokeInvite(token!, serverId, inviteId),
-    onSuccess: () => {
+    onSuccess: (_, inviteId) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.serverInvites(serverId) });
+      const revoked = (invitesQuery.data?.data ?? []).find((i) => i.invite_id === inviteId);
+      if (revoked) {
+        queryClient.removeQueries({ queryKey: queryKeys.invitePreview(revoked.code) });
+        if (lastCreatedInviteCode === revoked.code) {
+          setLastCreatedInviteCode(null);
+        }
+      }
     },
     onError: (err) => setActionError(err),
   });

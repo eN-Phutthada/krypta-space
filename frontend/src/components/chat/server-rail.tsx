@@ -4,7 +4,7 @@ import Link from 'next/link';
 import {
   Activity,
   Compass,
-  MessageSquare,
+  MessagesSquare,
   Moon,
   Plus,
   Sun,
@@ -47,32 +47,30 @@ export function ServerRail({
   return (
     <nav
       aria-label="แถบเซิร์ฟเวอร์หลัก"
-      className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-dc-border-strong/60 bg-dc-rail px-2.5 py-2 md:h-full md:w-[72px] md:flex-col md:justify-between md:overflow-visible md:border-b-0 md:px-0 md:py-3"
+      className="flex h-full w-[64px] shrink-0 flex-col justify-between bg-dc-rail py-3 md:w-[72px]"
     >
       {/* Top / Main Server Stack */}
-      <div className="flex items-center gap-2 md:min-h-0 md:flex-1 md:flex-col md:overflow-y-auto md:overflow-x-visible md:w-full md:items-center md:py-0.5 no-scrollbar">
+      <div className="no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5">
         {/* Home / Direct Messages */}
-        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
+        <div className="group relative flex w-full shrink-0 items-center justify-center">
           <span
             aria-hidden="true"
-            className={`absolute left-0 hidden w-1 rounded-r-full bg-dc-primary transition-all duration-150 md:block ${
-              isHomeActive
+            className={`absolute left-0 w-1 rounded-r-full bg-dc-primary transition-all duration-150 ${isHomeActive
                 ? 'h-10 opacity-100'
                 : 'h-2 opacity-0 group-hover:h-5 group-hover:opacity-100'
-            }`}
+              }`}
           />
           <button
             type="button"
             onClick={onSelectHome}
             aria-label="ข้อความส่วนตัวและกลุ่ม"
             aria-pressed={isHomeActive}
-            className={`flex h-10 w-10 cursor-pointer items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${
-              isHomeActive
+            className={`flex h-11 w-11 cursor-pointer items-center justify-center transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${isHomeActive
                 ? 'rounded-2xl bg-dc-brand text-white shadow-sm'
                 : 'rounded-[24px] bg-dc-canvas text-dc-normal hover:rounded-2xl hover:bg-dc-brand hover:text-white'
-            }`}
+              }`}
           >
-            <MessageSquare className="h-5 w-5" strokeWidth={2} />
+            <MessagesSquare className="h-5 w-5" strokeWidth={2} />
           </button>
           <span
             role="tooltip"
@@ -84,14 +82,14 @@ export function ServerRail({
 
         <div
           aria-hidden="true"
-          className="h-6 w-px shrink-0 rounded-full bg-dc-border md:my-0.5 md:h-[2px] md:w-8"
+          className="my-0.5 h-[2px] w-8 shrink-0 rounded-full bg-dc-border"
         />
 
         {/* Server List */}
         {isLoading ? (
-          <div className="flex items-center gap-2 md:flex-col">
+          <div className="flex flex-col items-center gap-2">
             {[0, 1, 2].map((i) => (
-              <Skeleton key={i} className="h-10 w-10 shrink-0 rounded-full md:h-12 md:w-12" />
+              <Skeleton key={i} className="h-11 w-11 shrink-0 rounded-full md:h-12 md:w-12" />
             ))}
           </div>
         ) : (
@@ -101,15 +99,14 @@ export function ServerRail({
             return (
               <div
                 key={server.server_id}
-                className="group relative flex shrink-0 items-center justify-center md:w-full"
+                className="group relative flex w-full shrink-0 items-center justify-center"
               >
                 <span
                   aria-hidden="true"
-                  className={`absolute left-0 hidden w-1 rounded-r-full bg-dc-primary transition-all duration-150 md:block ${
-                    active
+                  className={`absolute left-0 w-1 rounded-r-full bg-dc-primary transition-all duration-150 ${active
                       ? 'h-10 opacity-100'
                       : 'h-2 opacity-0 group-hover:h-5 group-hover:opacity-100'
-                  }`}
+                    }`}
                 />
                 <button
                   type="button"
@@ -117,11 +114,10 @@ export function ServerRail({
                   aria-label={server.name}
                   aria-pressed={active}
                   style={active ? undefined : { backgroundColor: bg }}
-                  className={`flex h-10 w-10 cursor-pointer items-center justify-center text-xs font-bold text-white transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${
-                    active
+                  className={`flex h-11 w-11 cursor-pointer items-center justify-center text-xs font-bold text-white transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand md:h-12 md:w-12 ${active
                       ? 'rounded-2xl bg-dc-brand shadow-sm'
                       : 'rounded-[24px] opacity-90 hover:rounded-2xl hover:opacity-100'
-                  }`}
+                    }`}
                 >
                   {getServerInitials(server.name)}
                 </button>
@@ -137,12 +133,12 @@ export function ServerRail({
         )}
 
         {/* Create Server */}
-        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
+        <div className="group relative flex w-full shrink-0 items-center justify-center">
           <button
             type="button"
             onClick={onOpenCreateServer}
             aria-label="สร้างเซิร์ฟเวอร์ใหม่"
-            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
           >
             <Plus className="h-5 w-5" strokeWidth={2.25} />
           </button>
@@ -155,12 +151,12 @@ export function ServerRail({
         </div>
 
         {/* Join by Invite */}
-        <div className="group relative flex shrink-0 items-center justify-center md:w-full">
+        <div className="group relative flex w-full shrink-0 items-center justify-center">
           <button
             type="button"
             onClick={onOpenJoinInvite}
             aria-label="เข้าร่วมด้วย Invite Link"
-            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[24px] bg-dc-canvas text-dc-green transition-all duration-150 hover:rounded-2xl hover:bg-dc-green hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-green md:h-12 md:w-12"
           >
             <Compass className="h-5 w-5" strokeWidth={2} />
           </button>

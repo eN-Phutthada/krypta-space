@@ -120,10 +120,12 @@ export function ChatView() {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const selectedRoomIdRef = useRef<string | null>(null);
   const selectedServerIdRef = useRef<string | null>(null);
+  const mobileShowChatRef = useRef<boolean>(false);
   const userNameMapRef = useRef<Map<string, string>>(new Map());
 
   selectedRoomIdRef.current = selectedRoomId;
   selectedServerIdRef.current = selectedServerId;
+  mobileShowChatRef.current = mobileShowChat;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -297,7 +299,7 @@ export function ChatView() {
         target_user_ids,
       }: {
         room_id: string;
-        action?: 'added' | 'removed' | 'left';
+        action?: 'joined' | 'added' | 'removed' | 'left';
         actor_id?: string;
         target_user_ids?: string[];
       }) => {
@@ -318,11 +320,17 @@ export function ChatView() {
           const actorLabel = actor_id ? resolveName(actor_id) : 'เจ้าของห้อง';
 
           const text =
-            action === 'added'
-              ? `${targetsLabel} เข้าร่วมห้อง (เพิ่มโดย ${actorLabel})`
-              : action === 'left'
-                ? `${targetsLabel} ออกจากห้องแล้ว`
-                : `${targetsLabel} ถูกนำออกจากห้องโดย ${actorLabel}`;
+            action === 'joined'
+              ? `${targetsLabel} เข้าร่วมเซิร์ฟเวอร์แล้ว`
+              : action === 'added'
+                ? `${targetsLabel} เข้าร่วมห้อง (เพิ่มโดย ${actorLabel})`
+                : action === 'left'
+                  ? `${targetsLabel} ออกจากห้องแล้ว`
+                  : action === 'removed'
+                    ? `${targetsLabel} ถูกนำออกจากห้องโดย ${actorLabel}`
+                    : null;
+
+          if (!text) return;
 
           setRoomNotices((prev) => ({
             ...prev,
@@ -421,7 +429,16 @@ export function ChatView() {
       );
 
       if (incoming.sender_id !== currentUser?.user_id) {
-        if (incoming.room_id === selectedRoomIdRef.current && token && isWindowActive()) {
+        const isChatVisibleOnScreen =
+          typeof window === 'undefined' ||
+          window.innerWidth >= 768 ||
+          mobileShowChatRef.current;
+        if (
+          incoming.room_id === selectedRoomIdRef.current &&
+          token &&
+          isWindowActive() &&
+          isChatVisibleOnScreen
+        ) {
           markRoomAsRead(token, incoming.room_id, incoming.message_id).catch(() => {});
         } else {
           queryClient.setQueryData<ApiDataResponse<Room[]>>(queryKeys.rooms, (old) => {
@@ -657,7 +674,11 @@ export function ChatView() {
     if (!latestMessageId) return;
 
     const markIfVisible = () => {
-      if (!isWindowActive()) return;
+      const isChatVisibleOnScreen =
+        typeof window === 'undefined' ||
+        window.innerWidth >= 768 ||
+        mobileShowChat;
+      if (!isWindowActive() || !isChatVisibleOnScreen) return;
 
       const currentRoom = (roomsQuery.data?.data ?? []).find((r) => r.room_id === selectedRoomId);
       const needsRead =
@@ -689,7 +710,7 @@ export function ChatView() {
     return () => {
       document.removeEventListener('visibilitychange', markIfVisible);
     };
-  }, [token, selectedRoomId, orderedMessages, roomsQuery.data?.data, queryClient]);
+  }, [token, selectedRoomId, orderedMessages, roomsQuery.data?.data, queryClient, mobileShowChat]);
 
   const timelineItems = useMemo<TimelineItem[]>(() => {
     const notices = selectedRoomId ? roomNotices[selectedRoomId] ?? [] : [];
@@ -800,9 +821,12 @@ export function ChatView() {
     },
   });
 
-  // Auto-select first channel when switching to a server
+  // Auto-select first channel when switching to a server on desktop (on mobile, wait until user taps a channel)
   useEffect(() => {
     if (!selectedServerId) return;
+    if (typeof window !== 'undefined' && window.innerWidth < 768 && !mobileShowChat) {
+      return;
+    }
     const channels = serverDetailQuery.data?.data?.channels;
     if (!channels || channels.length === 0) return;
     const isCurrentInServer = channels.some((ch) => ch.room_id === selectedRoomId);
@@ -810,7 +834,7 @@ export function ChatView() {
       setSelectedRoomId(channels[0].room_id);
       socketRef.current?.emit('room:join', { roomId: channels[0].room_id });
     }
-  }, [selectedServerId, serverDetailQuery.data?.data?.channels, selectedRoomId]);
+  }, [selectedServerId, serverDetailQuery.data?.data?.channels, selectedRoomId, mobileShowChat]);
 
   const restSendMutation = useMutation({
     mutationFn: (payload: SendMessageRequest) =>
@@ -1156,12 +1180,12 @@ export function ChatView() {
     sendError || editMessageMutation.error || deleteMessageMutation.error;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-dc-canvas md:flex-row">
+    <div className="flex h-full w-full flex-row overflow-hidden bg-dc-canvas">
       {/* Far-Left: Server Rail */}
       <div
         className={`${
           mobileShowChat && activeRoom ? 'hidden md:flex' : 'flex'
-        } shrink-0 md:h-full`}
+        } h-full shrink-0`}
       >
         <ServerRail
           servers={servers}
@@ -1177,6 +1201,7 @@ export function ChatView() {
           }}
           onSelectServer={(serverId) => {
             setSelectedServerId(serverId);
+            setSelectedRoomId(null);
             setMobileShowChat(false);
             setGlobalNotice(null);
           }}
@@ -1190,7 +1215,7 @@ export function ChatView() {
 
       {/* Left Pane: Server Channels OR DM/Group Sidebar */}
       <div
-        className={`min-h-0 w-full flex-1 md:flex md:h-full md:w-auto md:flex-none ${
+        className={`h-full min-w-0 flex-1 md:flex md:w-auto md:flex-none ${
           mobileShowChat && activeRoom ? 'hidden' : 'flex'
         }`}
       >
@@ -1288,7 +1313,10 @@ export function ChatView() {
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setMobileShowChat(false)}
+                  onClick={() => {
+                    setMobileShowChat(false);
+                    setSelectedRoomId(null);
+                  }}
                   aria-label="กลับไปยังรายการห้อง"
                   className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md p-1.5 text-dc-muted hover:bg-dc-hover hover:text-dc-primary md:hidden"
                 >

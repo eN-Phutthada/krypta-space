@@ -8,6 +8,7 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  ShieldCheck,
   Sun,
   Users,
 } from 'lucide-react';
@@ -43,7 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="inline-flex items-center gap-2.5 text-sm font-bold tracking-tight text-dc-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-dc-brand/60"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-dc-brand text-white shadow-sm">
-              <MessageSquare className="h-4 w-4" strokeWidth={2.2} />
+              <ShieldCheck className="h-4 w-4" strokeWidth={2.2} />
             </span>
             <span>Krypta</span>
           </Link>
@@ -93,9 +94,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="inline-flex items-center gap-2 text-xs font-bold tracking-tight text-dc-primary"
         >
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-dc-brand text-white">
-            <MessageSquare className="h-3.5 w-3.5" strokeWidth={2.2} />
+            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.2} />
           </span>
-          <span className="hidden xs:inline">Krypta</span>
+          <span className="hidden sm:inline">Krypta</span>
         </Link>
 
         <nav aria-label="เมนูหลัก" className="flex items-center gap-1">
